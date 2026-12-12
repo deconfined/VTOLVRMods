@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using HarmonyLib;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace CustomAircraftAdapter
 {
@@ -19,20 +20,54 @@ namespace CustomAircraftAdapter
     internal static class MfdDepthFix
     {
         private const float MfdMaskForwardNudgeMeters = 0.0015f; // 1.5 mm toward pilot (well inside 7-12 mm bezels)
-        private static readonly HashSet<int> RepairedVehicleIds = new HashSet<int>();
-        private static readonly HashSet<int> FlattenedRadarUiIds = new HashSet<int>();
+        private struct PositionChange
+        {
+            public Vector3 Original;
+            public Vector3 Applied;
+        }
+
+        private static readonly Dictionary<Transform, PositionChange> Changes =
+            new Dictionary<Transform, PositionChange>();
+        private static readonly HashSet<GameObject> RepairedVehicles = new HashSet<GameObject>();
+        private static bool watchingScenes;
+
+        private static void SetPosition(Transform target, Vector3 position)
+        {
+            if (!Changes.TryGetValue(target, out PositionChange change))
+                change.Original = target.localPosition;
+
+            change.Applied = position;
+            Changes[target] = change;
+            target.localPosition = position;
+            if (!watchingScenes)
+            {
+                SceneManager.sceneUnloaded += ForgetDestroyed;
+                watchingScenes = true;
+            }
+        }
+
+        private static void ForgetDestroyed(Scene scene)
+        {
+            RepairedVehicles.RemoveWhere(root => root == null);
+            List<Transform> stale = null;
+            foreach (Transform target in Changes.Keys)
+            {
+                if (target != null && target.gameObject.scene != scene) continue;
+                if (stale == null) stale = new List<Transform>();
+                stale.Add(target);
+            }
+            if (stale != null)
+                foreach (Transform target in stale) Changes.Remove(target);
+        }
 
         /// <summary>
         /// Repairs MFD screen clearance and flattens stray +Z offsets on an external aircraft prefab.
-        /// Idempotent per prefab instance ID.
+        /// Idempotent per supported prefab, even if multiple MFDs reference the same mask.
         /// </summary>
         public static void RepairExternalVehicleMfds(GameObject vehicleRoot, string vehicleName)
         {
-            if (vehicleRoot == null)
-                return;
-
-            int rootId = vehicleRoot.GetInstanceID();
-            if (!RepairedVehicleIds.Add(rootId))
+            if (vehicleRoot == null || !LegacyAircraftFix.IsSupported(vehicleName) ||
+                !RepairedVehicles.Add(vehicleRoot))
                 return;
 
             int nudgedMasks = 0;
@@ -42,7 +77,9 @@ namespace CustomAircraftAdapter
             {
                 // 1. Nudge main MFD masks cleanly away from custom opaque 3D backing meshes
                 //    (F-16's tilted L_MFD/R_MFD and F-22A's tight L_MFD/C_MFD/R_MFD).
-                MFD[] mfds = vehicleRoot.GetComponentsInChildren<MFD>(true);
+                bool tightHousing = string.Equals(vehicleName, "F-16", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(vehicleName, "F-22A", StringComparison.OrdinalIgnoreCase);
+                MFD[] mfds = tightHousing ? vehicleRoot.GetComponentsInChildren<MFD>(true) : Array.Empty<MFD>();
                 for (int i = 0; i < mfds.Length; i++)
                 {
                     MFD mfd = mfds[i];
@@ -53,7 +90,7 @@ namespace CustomAircraftAdapter
                         continue;
 
                     Transform maskTf = mfd.transform.Find("MFDMask");
-                    if (maskTf == null) continue;
+                    if (maskTf == null || Changes.ContainsKey(maskTf)) continue;
 
                     // In MFDMask local space, +Z points INTO the screen (away from pilot).
                     // Moving along -(maskTf.localRotation * Vector3.forward) pulls it cleanly
@@ -63,7 +100,7 @@ namespace CustomAircraftAdapter
                     if (metersPerLocalUnit > 1e-4f)
                     {
                         float localDelta = MfdMaskForwardNudgeMeters / metersPerLocalUnit;
-                        maskTf.localPosition += outDirInMfd * localDelta;
+                        SetPosition(maskTf, maskTf.localPosition + outDirInMfd * localDelta);
                         nudgedMasks++;
                     }
                 }
@@ -96,6 +133,7 @@ namespace CustomAircraftAdapter
             }
             catch (Exception ex)
             {
+                RepairedVehicles.Remove(vehicleRoot);
                 Main.LogWarn("Error applying MFD depth fix on " + vehicleName + ": " + ex.Message);
             }
         }
@@ -125,7 +163,7 @@ namespace CustomAircraftAdapter
                 if (lp.z > 0.0001f)
                 {
                     lp.z = 0f;
-                    tf.localPosition = lp;
+                    SetPosition(tf, lp);
                     count++;
                 }
             }
@@ -159,7 +197,7 @@ namespace CustomAircraftAdapter
             if (tsdLp.z > -0.05f)
             {
                 tsdLp.z = -0.05f;
-                tsd.localPosition = tsdLp;
+                SetPosition(tsd, tsdLp);
             }
 
             Transform tempMask = tsd.Find("tempMask");
@@ -175,36 +213,54 @@ namespace CustomAircraftAdapter
                     if (lp.z < -0.1f)
                     {
                         lp.z = -0.02f;
-                        ov.localPosition = lp;
+                        SetPosition(ov, lp);
                     }
                 }
             }
         }
 
         /// <summary>
-        /// Clears cached instance IDs when CustomAircraftAdapter unloads.
+        /// Restore only coordinates still owned by this fix, preserving later UI movement.
         /// </summary>
         internal static void Cleanup()
         {
-            RepairedVehicleIds.Clear();
-            FlattenedRadarUiIds.Clear();
+            if (watchingScenes)
+            {
+                SceneManager.sceneUnloaded -= ForgetDestroyed;
+                watchingScenes = false;
+            }
+            foreach (var entry in Changes)
+            {
+                Transform target = entry.Key;
+                if (target == null) continue;
+                Vector3 current = target.localPosition;
+                PositionChange change = entry.Value;
+                if (current.x == change.Applied.x) current.x = change.Original.x;
+                if (current.y == change.Applied.y) current.y = change.Original.y;
+                if (current.z == change.Applied.z) current.z = change.Original.z;
+                target.localPosition = current;
+            }
+            Changes.Clear();
+            RepairedVehicles.Clear();
         }
 
         /// <summary>
-        /// Also flattens stray positive +Z offsets on any MFDRadarUI instance at Awake time
-        /// (covers vanilla F/A-26B, T-55, F-45A, EF-24G as well as all custom aircraft).
+        /// Also flatten stray positive +Z offsets on stock and supported aircraft at Awake.
         /// Flattens both the MFDRadarUI controller hierarchy and its linked mfdPage display hierarchy.
         /// </summary>
         internal static void FlattenRadarUIInstance(MFDRadarUI radarUi)
         {
             if (radarUi == null) return;
 
-            int id = radarUi.GetInstanceID();
-            if (!FlattenedRadarUiIds.Add(id))
+            VehicleMaster owner = radarUi.GetComponentInParent<VehicleMaster>();
+            if (owner == null || owner.playerVehicle == null ||
+                (LegacyAircraftFix.IsExternalVehicle(owner.playerVehicle) &&
+                 !LegacyAircraftFix.IsSupported(owner.playerVehicle.vehicleName)))
                 return;
 
             int count = FlattenPositiveZHierarchy(radarUi.transform);
-            if (radarUi.mfdPage != null && radarUi.mfdPage.transform != radarUi.transform)
+            if (radarUi.mfdPage != null && radarUi.mfdPage.transform != radarUi.transform &&
+                radarUi.mfdPage.transform.IsChildOf(owner.transform))
             {
                 count += FlattenPositiveZHierarchy(radarUi.mfdPage.transform);
             }

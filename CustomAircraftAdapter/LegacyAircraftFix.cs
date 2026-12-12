@@ -121,6 +121,14 @@ namespace CustomAircraftAdapter
             return pv != null && !string.IsNullOrEmpty(pv.vehicleName) && !VanillaVehicles.Contains(pv.vehicleName);
         }
 
+        internal static bool IsSupported(string vehicleName)
+        {
+            foreach (AircraftProfile profile in SupportedAircraft)
+                if (string.Equals(profile.VehicleName, vehicleName, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
         public static List<AircraftProfile> GetLoadedSupportedProfiles()
         {
             var loaded = new List<AircraftProfile>();
@@ -151,8 +159,6 @@ namespace CustomAircraftAdapter
 
         public static void RepairAllLoadedExternalVehicles()
         {
-            SanitizeNetworkMissileOverrides();
-
             try
             {
                 List<PlayerVehicle> list = VTResources.GetPlayerVehicleList();
@@ -172,185 +178,96 @@ namespace CustomAircraftAdapter
             }
         }
 
-        private static readonly HashSet<string> LoggedProtectedMissiles =
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
         private static readonly FieldInfo OverriddenResourcesField =
             AccessTools.Field(typeof(VTNetworkManager), "overriddenResources");
 
-        /// <summary>
-        /// Prevents pre-v1.13 custom aircraft asset bundles from overwriting native v1.13 vanilla
-        /// missile prefabs in VTNetworkManager (e.g. Weapons/Missiles/AGM-161 where legacy bundles
-        /// carry unstable altitudeControlPID kp=12/kd=-16 instead of v1.13 kp=1/kd=-0.01, plus
-        /// stale AIM-120D/AIM-120/GBU-39/HARM/etc.). Custom missiles not present in Unity Resources
-        /// (AIM-260A, GBU-32, GBU-31, MK84, etc.) are untouched.
-        /// </summary>
-        public static bool TryPreserveVanillaMissilePrefab(string path, ref GameObject prefab)
+        // Setup can nest. Only a registration made by the current setup for the exact
+        // bundled asset is eligible; never walk or rewrite the network registry.
+        [ThreadStatic] internal static PlayerVehicle SettingUp;
+
+        private static GameObject NativeReplacement(PlayerVehicle owner, string path, GameObject bundled)
         {
-            if (string.IsNullOrEmpty(path) ||
+            if (owner == null || !IsSupported(owner.vehicleName) || owner.allEquipPrefabs == null ||
+                bundled == null || string.IsNullOrEmpty(path) ||
                 !path.StartsWith("Weapons/Missiles/", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            Missile source = bundled.GetComponent<Missile>();
+            if (source == null || source.dlzData == null || DlzFix.IsValidV113(source.dlzData))
+                return null;
+
+            for (int i = 0; i < owner.allEquipPrefabs.Count; i++)
             {
-                return false;
+                GameObject equip = owner.allEquipPrefabs[i];
+                if (equip == null) continue;
+                var launcher = equip.GetComponent<HPEquipMissileLauncher>();
+                if (launcher == null || launcher.ml == null || launcher.ml.missilePrefab != bundled ||
+                    !string.Equals(launcher.missileResourcePath, path, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                GameObject native = Resources.Load<GameObject>(path);
+                if (native == null || native == bundled || native.name != bundled.name) return null;
+                Missile replacement = native.GetComponent<Missile>();
+                return replacement != null && DlzFix.IsValidV113(replacement.dlzData) ? native : null;
             }
+            return null;
+        }
 
-            GameObject vanillaPrefab = Resources.Load<GameObject>(path);
-            if (vanillaPrefab == null || prefab == vanillaPrefab)
+        internal static bool IsLegacyRegistration(string path, GameObject prefab)
+        {
+            return SettingUp != null && NativeReplacement(SettingUp, path, prefab) != null;
+        }
+
+        // Never write through an equip or missile prefab: both may be shared by other mods.
+        internal static bool RepairInstanceResource(PlayerVehicle owner, HPEquipMissileLauncher launcher)
+        {
+            if (launcher.ml == null || !launcher.ml.transform.IsChildOf(launcher.transform)) return false;
+            string path = launcher.missileResourcePath;
+            if (string.IsNullOrEmpty(path)) return true;
+            if (OverriddenResourcesField == null) return false;
+
+            var overrides = OverriddenResourcesField.GetValue(null) as Dictionary<string, GameObject>;
+            if (overrides != null && overrides.TryGetValue(path, out GameObject current) &&
+                current != null && current != Resources.Load<GameObject>(path))
                 return false;
 
-            prefab = vanillaPrefab;
-            if (LoggedProtectedMissiles.Add(path))
+            GameObject native = NativeReplacement(owner, path, launcher.ml.missilePrefab);
+            if (native != null) launcher.ml.missilePrefab = native;
+            return true;
+        }
+
+        private static bool IsPrivatePrefab(PlayerVehicle owner, GameObject prefab)
+        {
+            if (prefab == null) return false;
+            var vehicles = VTResources.GetPlayerVehicleList();
+            if (vehicles == null) return false;
+            foreach (PlayerVehicle other in vehicles)
             {
-                Main.Log("Preserved native v1.13 vanilla missile '" + path + "' against stale legacy bundle override.");
+                if (other == null || other == owner) continue;
+                if (other.vehiclePrefab == prefab || other.uiOnlyConfiguratorPrefab == prefab ||
+                    other.loadoutConfiguratorPrefab == prefab)
+                    return false;
             }
             return true;
         }
 
-        /// <summary>
-        /// Retroactively restores any vanilla Weapons/Missiles/* entries in VTNetworkManager that
-        /// were already overwritten by a legacy aircraft bundle before our hook ran.
-        /// </summary>
-        public static void SanitizeNetworkMissileOverrides()
-        {
-            try
-            {
-                if (OverriddenResourcesField == null)
-                    return;
-
-                var dict = OverriddenResourcesField.GetValue(null) as Dictionary<string, GameObject>;
-                if (dict == null || dict.Count == 0)
-                    return;
-
-                var keys = new List<string>(dict.Keys);
-                int restored = 0;
-                for (int i = 0; i < keys.Count; i++)
-                {
-                    string key = keys[i];
-                    GameObject current = dict[key];
-                    if (TryPreserveVanillaMissilePrefab(key, ref current))
-                    {
-                        dict[key] = current;
-                        restored++;
-                    }
-                }
-
-                if (restored > 0)
-                {
-                    Main.Log("Restored " + restored + " vanilla v1.13 missile prefab(s) in VTNetworkManager.");
-                }
-            }
-            catch (Exception ex)
-            {
-                Main.LogWarn("Error sanitizing VTNetworkManager missile overrides: " + ex.Message);
-            }
-        }
-
-        /// <summary>
-        /// Upgrades stale pre-v1.13 vanilla missile prefabs directly on legacy custom aircraft
-        /// equips so Singleplayer matches Multiplayer 100%:
-        /// - Any equip whose missileResourcePath starts with "Weapons/Missiles/" and resolves to a
-        ///   native v1.13 prefab in Unity Resources (AGM-161, AGM-89, AIM-120D, AIM-120, AIM-9+,
-        ///   AIM-9, AIM-9E, AIM-7, HARM, SideARM, Maverick, GBU-38, GBU-39, GBU-12, CBU-97, MK82,
-        ///   APKWS, etc.) has ml.missilePrefab swapped to that native v1.13 prefab.
-        /// - Truly custom missiles not present in Unity Resources (AIM-260A, GBU-32, GBU-31, GBU-10,
-        ///   MK84, MK82SnakeEyes, etc.) are untouched, with a belt-and-suspenders PID check for any
-        ///   custom cruise/anti-ship missile carrying legacy kp=12/kd=-16 gains.
-        /// </summary>
-        private static void UpgradeLegacyVanillaMissiles(PlayerVehicle pv)
-        {
-            if (pv == null || pv.allEquipPrefabs == null)
-                return;
-
-            int swapped = 0;
-            int patched = 0;
-
-            for (int i = 0; i < pv.allEquipPrefabs.Count; i++)
-            {
-                GameObject eqGo = pv.allEquipPrefabs[i];
-                if (eqGo == null) continue;
-
-                HPEquipMissileLauncher hpml = eqGo.GetComponent<HPEquipMissileLauncher>();
-                if (hpml == null || hpml.ml == null || hpml.ml.missilePrefab == null)
-                    continue;
-
-                string mPath = hpml.missileResourcePath;
-                if (!string.IsNullOrEmpty(mPath) &&
-                    mPath.StartsWith("Weapons/Missiles/", StringComparison.OrdinalIgnoreCase))
-                {
-                    GameObject vanillaPrefab = Resources.Load<GameObject>(mPath);
-                    if (vanillaPrefab != null && hpml.ml.missilePrefab != vanillaPrefab)
-                    {
-                        hpml.ml.missilePrefab = vanillaPrefab;
-                        swapped++;
-                        continue;
-                    }
-                }
-
-                // Fallback PID guard for any custom/non-Resources cruise or anti-ship missile
-                AntiSurfaceCruiseGuidance ascg = hpml.ml.missilePrefab.GetComponent<AntiSurfaceCruiseGuidance>();
-                if (ascg != null && ascg.altitudeControlPID != null &&
-                    (ascg.altitudeControlPID.kp > 5f || ascg.altitudeControlPID.kd < -1f))
-                {
-                    ascg.altitudeControlPID.kp = 1.0f;
-                    ascg.altitudeControlPID.ki = 0.0f;
-                    ascg.altitudeControlPID.kd = -0.01f;
-                    if (ascg.maxAscendAngle < 10f) ascg.maxAscendAngle = 15.0f;
-                    if (ascg.maxPathVertexAngle < 5f) ascg.maxPathVertexAngle = 7.0f;
-                    patched++;
-                }
-
-                AntiShipGuidance asg = hpml.ml.missilePrefab.GetComponent<AntiShipGuidance>();
-                if (asg != null && asg.altitudeControlPID != null &&
-                    (asg.altitudeControlPID.kp > 8f || asg.altitudeControlPID.kd < -5f))
-                {
-                    asg.altitudeControlPID.kp = 5.0f;
-                    asg.altitudeControlPID.ki = 0.0f;
-                    asg.altitudeControlPID.kd = -1.0f;
-                    if (asg.maxPathVertexAngle < 3f) asg.maxPathVertexAngle = 5.0f;
-                    patched++;
-                }
-            }
-
-            if (swapped > 0 || patched > 0)
-            {
-                Main.Log("Upgraded legacy bundled vanilla missiles on " + pv.vehicleName +
-                         " to native v1.13 prefabs (swapped=" + swapped + ", pidPatched=" + patched + ").");
-            }
-        }
-
-        /// <summary>
-        /// Repairs v1.13 compatibility bugs on any loaded external aircraft prefab:
-        /// 1. Stale legacy bundled vanilla Weapons/Missiles/* prefabs (SP + MP VTNetworkManager).
-        /// 2. Legacy MissileDLZData on equip launchers & custom missile prefabs (prevents black-screen spawn crash).
-        /// 3. Null DashMapDisplay.heightDisplay on MapMFDPage (prevents OnLoadVehicleData NRE on spawn).
-        /// 4. Out-of-bounds WeaponManager.symmetryIndices (e.g. A-10D centerline HP 11 = 12 -> -1).
-        /// 5. Legacy 3D hangar displayLabel meshes & missing UI sprites on EquipButton/DetachButton
-        ///    in pre-v1.11 briefing configurators (e.g. F-16 & A-10D) that Z-occlude the buttons.
-        /// </summary>
         public static void RepairExternalVehicle(PlayerVehicle pv)
         {
             if (pv == null) return;
+            EnsurePilotCampaignWeaponArraysSized(pv);
+            if (!IsSupported(pv.vehicleName)) return;
 
-            SanitizeNetworkMissileOverrides();
-            UpgradeLegacyVanillaMissiles(pv);
             DlzFix.TryRepairPlayerVehicle(pv);
 
-            if (pv.vehiclePrefab != null)
+            if (IsPrivatePrefab(pv, pv.vehiclePrefab))
             {
                 WireDashMapHeightDisplays(pv.vehiclePrefab, pv.vehicleName);
                 SanitizeSymmetryIndices(pv.vehiclePrefab, pv.vehicleName);
                 MfdDepthFix.RepairExternalVehicleMfds(pv.vehiclePrefab, pv.vehicleName);
             }
 
-            if (pv.uiOnlyConfiguratorPrefab != null)
-            {
+            if (IsPrivatePrefab(pv, pv.uiOnlyConfiguratorPrefab))
                 RepairConfiguratorPrefab(pv.uiOnlyConfiguratorPrefab, true, pv.vehicleName);
-            }
-            if (pv.loadoutConfiguratorPrefab != null)
-            {
-                RepairConfiguratorPrefab(pv.loadoutConfiguratorPrefab, false, pv.vehicleName);
-            }
-
-            EnsurePilotCampaignWeaponArraysSized(pv);
         }
 
         private static readonly FieldInfo PilotVehicleSavesField =
@@ -479,18 +396,22 @@ namespace CustomAircraftAdapter
         }
 
         private static Sprite cachedBriefingButtonSprite;
-        private static bool searchedBriefingButtonSprite;
+        private static readonly string[] SpriteDonors = { "F/A-26B", "F-45A", "AV-42C", "EF-24G" };
+
+        internal static void Cleanup()
+        {
+            cachedBriefingButtonSprite = null;
+            SettingUp = null;
+        }
 
         private static Sprite GetVanillaBriefingButtonSprite()
         {
-            if (searchedBriefingButtonSprite)
+            if (cachedBriefingButtonSprite != null)
                 return cachedBriefingButtonSprite;
 
-            searchedBriefingButtonSprite = true;
-            string[] donors = new string[] { "F/A-26B", "F-45A", "AV-42C", "EF-24G" };
-            for (int i = 0; i < donors.Length; i++)
+            foreach (string donor in SpriteDonors)
             {
-                PlayerVehicle pv = FindPlayerVehicleQuiet(donors[i]);
+                PlayerVehicle pv = FindPlayerVehicleQuiet(donor);
                 if (pv == null || pv.uiOnlyConfiguratorPrefab == null)
                     continue;
 
@@ -521,166 +442,73 @@ namespace CustomAircraftAdapter
 
         public static void RepairConfiguratorInstance(LoadoutConfigurator lc, bool isBriefing, string contextName)
         {
-            if (lc == null || lc.fullInfo == null || lc.fullInfo.displayObject == null)
+            if (!isBriefing || !IsSupported(contextName) || lc == null ||
+                lc.fullInfo == null || lc.fullInfo.displayObject == null)
                 return;
 
-            Transform displayTf = lc.fullInfo.displayObject.transform;
-            int fixedButtons = 0;
-
-            fixedButtons += RepairActionButton(
-                displayTf.Find("EquipButton"),
-                isBriefing,
-                new Color(0.08448267f, 0.7205882f, 0f, 1f),
-                "Equip");
-
-            fixedButtons += RepairActionButton(
-                displayTf.Find("DetachButton"),
-                isBriefing,
-                new Color(0.7205882f, 0f, 0f, 1f),
-                "Detach");
-
-            if (fixedButtons > 0 && !string.IsNullOrEmpty(contextName))
-            {
-                Main.Log("Repaired " + fixedButtons + " briefing/configurator action button(s) on " +
-                         contextName + (isBriefing ? " (Briefing)." : " (Hangar)."));
-            }
+            Transform display = lc.fullInfo.displayObject.transform;
+            if (!display.IsChildOf(lc.transform)) return;
+            RepairActionButton(display.Find("EquipButton"));
+            RepairActionButton(display.Find("DetachButton"));
         }
 
-        private static int RepairActionButton(Transform btnTf, bool isBriefing, Color defaultColor, string defaultLabel)
+        private static void RepairActionButton(Transform button)
         {
-            if (btnTf == null)
-                return 0;
+            if (button == null) return;
+            RectTransform background = button.Find("Image") as RectTransform;
+            RectTransform caption = button.Find("HPTitle (1)") as RectTransform;
+            if (background == null || caption == null) return;
+            Image image = background.GetComponent<Image>();
+            if (image == null) return;
 
-            int changes = 0;
-            if (!btnTf.gameObject.activeSelf)
+            // Only the pre-v1.11 briefing layout has these leftover 3D hangar bezels.
+            // The game owns all button, text, image and interactable state.
+            bool legacy = false;
+            foreach (MeshRenderer mesh in button.GetComponentsInChildren<MeshRenderer>(true))
             {
-                btnTf.gameObject.SetActive(true);
-                changes++;
+                if (mesh == null || (mesh.name != "displayLabel" && mesh.name != "displayLabel (1)"))
+                    continue;
+                legacy = true;
+                mesh.enabled = false;
             }
+            if (!legacy) return;
 
-            VRInteractable vri = btnTf.GetComponent<VRInteractable>();
-            if (vri != null && !vri.enabled)
+            if (image.sprite == null)
             {
-                vri.enabled = true;
-                changes++;
-            }
-
-            // Pre-v1.11 briefing configurator prefabs (e.g. F-16 & A-10D) still carry active 3D
-            // hangar bezel MeshRenderers (displayLabel / displayLabel (1)) that Z-occlude the 2D
-            // Equip/Detach UI button Graphics in the briefing room. Vanilla v1.13 briefing prefabs
-            // remove displayLabel and render the sliced UI Image + Text directly.
-            if (isBriefing)
-            {
-                MeshRenderer[] meshes = btnTf.GetComponentsInChildren<MeshRenderer>(true);
-                for (int i = 0; i < meshes.Length; i++)
+                Sprite donor = GetVanillaBriefingButtonSprite();
+                if (donor != null)
                 {
-                    if (meshes[i] != null && meshes[i].gameObject.activeSelf)
-                    {
-                        meshes[i].gameObject.SetActive(false);
-                        changes++;
-                    }
+                    image.sprite = donor;
+                    image.type = Image.Type.Sliced;
                 }
             }
 
-            Transform imgTf = btnTf.Find("Image");
-            if (imgTf != null)
-            {
-                if (!imgTf.gameObject.activeSelf)
-                {
-                    imgTf.gameObject.SetActive(true);
-                    changes++;
-                }
+            AlignButtonGraphic(background, 0f);
+            AlignButtonGraphic(caption, 0.005f);
+            if (caption.GetSiblingIndex() < background.GetSiblingIndex())
+                caption.SetSiblingIndex(background.GetSiblingIndex());
+        }
 
-                RectTransform rt = imgTf as RectTransform;
-                if (rt != null)
-                {
-                    Vector3 lp = rt.localPosition;
-                    Vector2 ap = rt.anchoredPosition;
-                    float targetX = ap.x > 0.45f ? ap.x : 0.51f;
-                    if (lp.x < 0.45f)
-                    {
-                        rt.localPosition = new Vector3(targetX, ap.y, lp.z);
-                        changes++;
-                    }
-                }
+        private static void AlignButtonGraphic(RectTransform graphic, float offset)
+        {
+            Vector3 position = graphic.localPosition;
+            if (position.x >= 0.45f) return;
+            float x = graphic.anchoredPosition.x;
+            position.x = (x > 0.45f ? x : 0.51f) + offset;
+            graphic.localPosition = position;
+        }
 
-                Image img = imgTf.GetComponent<Image>();
-                if (img != null)
-                {
-                    if (!img.enabled)
-                    {
-                        img.enabled = true;
-                        changes++;
-                    }
-                    if (isBriefing && img.sprite == null)
-                    {
-                        Sprite panelSprite = GetVanillaBriefingButtonSprite();
-                        if (panelSprite != null)
-                        {
-                            img.sprite = panelSprite;
-                            img.type = Image.Type.Sliced;
-                            changes++;
-                        }
-                    }
-                    if (img.color.a < 0.5f)
-                    {
-                        img.color = defaultColor;
-                        changes++;
-                    }
-                }
-            }
+        internal static void RepairInitializedConfigurator(LoadoutConfigurator lc)
+        {
+            if (lc == null || lc.wm == null) return;
+            VehicleMaster master = lc.wm.GetComponentInParent<VehicleMaster>();
+            PlayerVehicle owner = master != null ? master.playerVehicle : null;
+            if (owner == null || !IsSupported(owner.vehicleName)) return;
+            GameObject prefab = lc.uiOnly ? owner.uiOnlyConfiguratorPrefab : owner.loadoutConfiguratorPrefab;
+            if (!IsPrivatePrefab(owner, prefab)) return;
 
-            Transform txtTf = btnTf.Find("HPTitle (1)");
-            if (txtTf != null)
-            {
-                if (!txtTf.gameObject.activeSelf)
-                {
-                    txtTf.gameObject.SetActive(true);
-                    changes++;
-                }
-
-                RectTransform trt = txtTf as RectTransform;
-                if (trt != null)
-                {
-                    Vector3 tlp = trt.localPosition;
-                    Vector2 tap = trt.anchoredPosition;
-                    float targetX = (tap.x > 0.45f ? tap.x : 0.51f) + 0.005f;
-                    if (tlp.x < 0.45f)
-                    {
-                        trt.localPosition = new Vector3(targetX, tap.y, tlp.z);
-                        changes++;
-                    }
-                }
-
-                // Guarantee text renders after (on top of) the button background Image
-                if (imgTf != null && txtTf.GetSiblingIndex() < imgTf.GetSiblingIndex())
-                {
-                    txtTf.SetSiblingIndex(imgTf.GetSiblingIndex() + 1);
-                    changes++;
-                }
-
-                Text txt = txtTf.GetComponent<Text>();
-                if (txt != null)
-                {
-                    if (!txt.enabled)
-                    {
-                        txt.enabled = true;
-                        changes++;
-                    }
-                    if (string.IsNullOrEmpty(txt.text))
-                    {
-                        txt.text = defaultLabel;
-                        changes++;
-                    }
-                    if (txt.color.a < 0.5f)
-                    {
-                        txt.color = Color.white;
-                        changes++;
-                    }
-                }
-            }
-
-            return changes > 0 ? 1 : 0;
+            EnsureRecommendedArraysSized(lc);
+            RepairConfiguratorInstance(lc, lc.uiOnly, owner.vehicleName);
         }
 
         public static void EnsureRecommendedArraysSized(LoadoutConfigurator lc)
@@ -752,15 +580,17 @@ namespace CustomAircraftAdapter
     [HarmonyPatch(typeof(VTNetworkManager), "RegisterOverrideResource")]
     internal static class VTNetworkManager_RegisterOverrideResource_Patch
     {
-        private static void Prefix(string path, ref GameObject prefab)
+        private static bool Prefix(string path, GameObject prefab)
         {
             try
             {
-                LegacyAircraftFix.TryPreserveVanillaMissilePrefab(path, ref prefab);
+                // Decline just the stale registration. Any existing override stays in place.
+                return !LegacyAircraftFix.IsLegacyRegistration(path, prefab);
             }
             catch (Exception ex)
             {
-                Main.LogWarn("Error guarding vanilla missile override '" + path + "': " + ex.Message);
+                Main.LogWarn("Error checking legacy resource '" + path + "': " + ex.Message);
+                return true;
             }
         }
     }
@@ -784,13 +614,29 @@ namespace CustomAircraftAdapter
     [HarmonyPatch(typeof(VTResources), "SetupExternalVehicle")]
     internal static class VTResources_SetupExternalVehicle_Patch
     {
-        private static void Postfix(PlayerVehicle pv)
+        [HarmonyPriority(Priority.Last)]
+        private static void Prefix(PlayerVehicle pv, out PlayerVehicle __state)
         {
+            __state = LegacyAircraftFix.SettingUp;
+            LegacyAircraftFix.SettingUp = pv;
+        }
+
+        private static void Finalizer(PlayerVehicle __state)
+        {
+            LegacyAircraftFix.SettingUp = __state;
+        }
+
+        [HarmonyPriority(Priority.First)]
+        private static void Postfix(PlayerVehicle pv, PlayerVehicle __state)
+        {
+            // Limit the registration scope to the game call, not downstream mod handlers.
+            LegacyAircraftFix.SettingUp = __state;
             try
             {
                 if (LegacyAircraftFix.IsExternalVehicle(pv))
                 {
                     LegacyAircraftFix.RepairExternalVehicle(pv);
+                    WorkshopCampaignAdapter.OnVehicleReady(pv);
                 }
             }
             catch (Exception ex)
@@ -842,55 +688,11 @@ namespace CustomAircraftAdapter
         {
             try
             {
-                if (__instance == null)
-                    return;
-
-                LegacyAircraftFix.EnsureRecommendedArraysSized(__instance);
-
-                PlayerVehicle cur = PilotSaveManager.currentVehicle;
-                bool isExternal = LegacyAircraftFix.IsExternalVehicle(cur);
-                if (!isExternal && __instance.gameObject != null && __instance.gameObject.name != null)
-                {
-                    string n = __instance.gameObject.name;
-                    isExternal = n.IndexOf("F16", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                 n.IndexOf("A10", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                 n.IndexOf("F22", StringComparison.OrdinalIgnoreCase) >= 0;
-                }
-
-                if (isExternal)
-                {
-                    string name = cur != null ? cur.vehicleName : __instance.gameObject.name;
-                    LegacyAircraftFix.RepairConfiguratorInstance(__instance, __instance.uiOnly, name);
-                }
+                LegacyAircraftFix.RepairInitializedConfigurator(__instance);
             }
             catch (Exception ex)
             {
                 Main.LogWarn("Error repairing LoadoutConfigurator buttons in Initialize Postfix: " + ex.Message);
-            }
-        }
-    }
-
-    [HarmonyPatch(typeof(HPConfiguratorFullInfo), "OpenInfo")]
-    internal static class HPConfiguratorFullInfo_OpenInfo_ButtonFix_Patch
-    {
-        private static void Postfix(HPConfiguratorFullInfo __instance)
-        {
-            try
-            {
-                if (__instance == null || __instance.configurator == null)
-                    return;
-
-                LoadoutConfigurator lc = __instance.configurator;
-                LegacyAircraftFix.EnsureRecommendedArraysSized(lc);
-
-                if (LegacyAircraftFix.IsExternalVehicle(PilotSaveManager.currentVehicle))
-                {
-                    LegacyAircraftFix.RepairConfiguratorInstance(lc, lc.uiOnly, null);
-                }
-            }
-            catch (Exception ex)
-            {
-                Main.LogWarn("Error verifying Equip/Detach buttons in OpenInfo Postfix: " + ex.Message);
             }
         }
     }

@@ -32,8 +32,9 @@ namespace CustomAircraftAdapter
 
             try
             {
-                DlzFix.Initialize();
                 LegacyAircraftFix.RepairAllLoadedExternalVehicles();
+                DlzFix.Initialize();
+                WorkshopCampaignAdapter.RegisterAdaptedWorkshopCampaigns(repairVehicles: false);
             }
             catch (Exception ex)
             {
@@ -44,8 +45,10 @@ namespace CustomAircraftAdapter
         public override void UnLoad()
         {
             Log("Unloading CustomAircraftAdapter.");
+            Instance = null;
             MultiplayerSlotAdapter.Cleanup();
             WorkshopCampaignAdapter.Cleanup();
+            LegacyAircraftFix.Cleanup();
             MfdDepthFix.Cleanup();
             DlzFix.Cleanup();
         }

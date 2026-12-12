@@ -6,8 +6,7 @@ using UnityEngine;
 namespace CustomAircraftAdapter
 {
     /// <summary>
-    /// Universal VTOL VR v1.13 MissileDLZData compatibility fix for pre-v1.13 custom aircraft mods
-    /// (F-22A, F-16, A-10D, and any other loaded external vehicle).
+    /// Keep shared assets read-only; repair launcher references on supported instances.
     /// </summary>
     internal static class DlzFix
     {
@@ -66,7 +65,6 @@ namespace CustomAircraftAdapter
         public static void Initialize()
         {
             TryBuildVanillaCache();
-            TryRepairAllExternalVehicles();
         }
 
         public static void Cleanup()
@@ -181,7 +179,7 @@ namespace CustomAircraftAdapter
                 for (int i = 0; i < list.Count; i++)
                 {
                     PlayerVehicle pv = list[i];
-                    if (LegacyAircraftFix.IsExternalVehicle(pv))
+                    if (pv != null && LegacyAircraftFix.IsSupported(pv.vehicleName))
                     {
                         TryRepairPlayerVehicle(pv);
                     }
@@ -203,26 +201,41 @@ namespace CustomAircraftAdapter
 
         public static void TryRepairPlayerVehicle(PlayerVehicle pv)
         {
-            if (pv == null || pv.allEquipPrefabs == null)
+            if (pv == null || !LegacyAircraftFix.IsSupported(pv.vehicleName) || pv.allEquipPrefabs == null)
                 return;
 
             TryBuildVanillaCache();
 
-            for (int i = 0; i < pv.allEquipPrefabs.Count; i++)
+            // Retain legacy fallback metadata for custom assets without writing to the
+            // source launcher or any of its shared component and ScriptableObject references.
+            foreach (GameObject equip in pv.allEquipPrefabs)
             {
-                GameObject eqObj = pv.allEquipPrefabs[i];
-                if (eqObj == null) continue;
-                HPEquipMissileLauncher hpml = eqObj.GetComponent<HPEquipMissileLauncher>();
-                if (hpml != null)
-                {
-                    RepairLauncher(hpml, pv.vehicleName + "/" + eqObj.name);
-                }
+                if (equip == null) continue;
+                var launcher = equip.GetComponent<HPEquipMissileLauncher>();
+                if (launcher == null) continue;
+                string path = launcher.missileResourcePath ?? string.Empty;
+                if (VanillaDlzByPath.ContainsKey(path)) continue;
+
+                MissileDLZData data = launcher.dlz != null ? launcher.dlz.missileDlzData : null;
+                if (data != null && !IsValidV113(data))
+                    RegisterVelocityFallback(data, path, pv.vehicleName + "/" + equip.name);
+
+                if (launcher.ml == null || launcher.ml.missilePrefab == null) continue;
+                Missile source = launcher.ml.missilePrefab.GetComponent<Missile>();
+                if (source != null && source.dlzData != null && !IsValidV113(source.dlzData))
+                    RegisterVelocityFallback(source.dlzData, path, pv.vehicleName + "/" + equip.name);
             }
         }
 
         public static void RepairLauncher(HPEquipMissileLauncher hpml, string contextName = null)
         {
-            if (hpml == null) return;
+            if (hpml == null || !hpml.gameObject.scene.IsValid()) return;
+            VehicleMaster master = hpml.GetComponentInParent<VehicleMaster>();
+            if (master == null && hpml.weaponManager != null)
+                master = hpml.weaponManager.GetComponentInParent<VehicleMaster>();
+            PlayerVehicle owner = master != null ? master.playerVehicle : null;
+            if (owner == null || !LegacyAircraftFix.IsSupported(owner.vehicleName)) return;
+            if (!LegacyAircraftFix.RepairInstanceResource(owner, hpml)) return;
 
             TryBuildVanillaCache();
 
@@ -236,7 +249,8 @@ namespace CustomAircraftAdapter
             }
 
             // Repair DynamicLaunchZone on the equip
-            if (hpml.dlz != null && hpml.dlz.missileDlzData != null && !IsValidV113(hpml.dlz.missileDlzData))
+            if (hpml.dlz != null && hpml.dlz.transform.IsChildOf(hpml.transform) &&
+                hpml.dlz.missileDlzData != null && !IsValidV113(hpml.dlz.missileDlzData))
             {
                 LogLegacyDlzOnce(hpml.dlz.missileDlzData, equipLabel + " (dlz, " + path + ")");
                 if (vanillaMatch != null)
@@ -250,32 +264,15 @@ namespace CustomAircraftAdapter
                 }
             }
 
-            // Repair missilePrefab on the launcher (also covers overridden network missile prefabs!)
-            if (hpml.ml != null && hpml.ml.missilePrefab != null)
-            {
-                Missile pm = hpml.ml.missilePrefab.GetComponent<Missile>();
-                if (pm != null && pm.dlzData != null && !IsValidV113(pm.dlzData))
-                {
-                    LogLegacyDlzOnce(pm.dlzData, equipLabel + " (prefab, " + path + ")");
-                    if (vanillaMatch != null)
-                    {
-                        pm.dlzData = vanillaMatch;
-                    }
-                    else
-                    {
-                        RegisterVelocityFallback(pm.dlzData, path, equipLabel);
-                    }
-                }
-            }
-
-            // Repair currently spawned missiles on the rack
+            // Only descendants of this live launcher belong to the current rack.
             if (hpml.ml != null && hpml.ml.missiles != null)
             {
                 Missile[] missiles = hpml.ml.missiles;
                 for (int i = 0; i < missiles.Length; i++)
                 {
                     Missile m = missiles[i];
-                    if (m == null || m.dlzData == null || IsValidV113(m.dlzData))
+                    if (m == null || !m.transform.IsChildOf(hpml.transform) ||
+                        m.dlzData == null || IsValidV113(m.dlzData))
                         continue;
 
                     LogLegacyDlzOnce(m.dlzData, equipLabel + " (missile[" + i + "], " + path + ")");
@@ -461,22 +458,6 @@ namespace CustomAircraftAdapter
             catch (Exception ex)
             {
                 Main.LogError("RepairLauncher Postfix error: " + ex);
-            }
-        }
-    }
-
-    [HarmonyPatch(typeof(WeaponManager), "EquipWeapons")]
-    internal static class WeaponManager_EquipWeapons_Patch
-    {
-        private static void Prefix()
-        {
-            try
-            {
-                DlzFix.TryRepairAllExternalVehicles();
-            }
-            catch (Exception ex)
-            {
-                Main.LogError("TryRepairAllExternalVehicles error: " + ex);
             }
         }
     }
