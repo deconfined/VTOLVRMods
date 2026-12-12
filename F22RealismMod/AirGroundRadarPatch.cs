@@ -40,8 +40,6 @@ namespace F22RealismMod
         private static readonly AccessTools.FieldRef<RadarScopeSwitcher, MFDRadarUI> SwitcherRadarUiRef =
             AccessTools.FieldRefAccess<RadarScopeSwitcher, MFDRadarUI>("radarUI");
 
-        private static readonly List<F22AirGroundRadarController> ActiveControllers =
-            new List<F22AirGroundRadarController>();
         private static readonly HashSet<MFDRadarUI> RegisteredRadarUIs =
             new HashSet<MFDRadarUI>();
 
@@ -58,22 +56,6 @@ namespace F22RealismMod
             ctrl.InitializeForVehicle(f22Root);
         }
 
-        internal static void Register(F22AirGroundRadarController ctrl)
-        {
-            if (ctrl != null && !ActiveControllers.Contains(ctrl))
-            {
-                ActiveControllers.Add(ctrl);
-            }
-        }
-
-        internal static void Unregister(F22AirGroundRadarController ctrl)
-        {
-            if (ctrl != null)
-            {
-                ActiveControllers.Remove(ctrl);
-            }
-        }
-
         internal static void RegisterRadarUI(MFDRadarUI ui)
         {
             if (ui != null)
@@ -84,10 +66,8 @@ namespace F22RealismMod
 
         internal static void UnregisterRadarUI(MFDRadarUI ui)
         {
-            if (ui != null)
-            {
+            if (!ReferenceEquals(ui, null))
                 RegisteredRadarUIs.Remove(ui);
-            }
         }
 
         internal static bool IsRegisteredRadarUI(MFDRadarUI ui)
@@ -170,15 +150,14 @@ namespace F22RealismMod
 
         internal static void Cleanup()
         {
-            for (int i = ActiveControllers.Count - 1; i >= 0; i--)
+            foreach (var c in Resources.FindObjectsOfTypeAll<F22AirGroundRadarController>())
             {
-                F22AirGroundRadarController c = ActiveControllers[i];
                 if (c != null)
                 {
                     c.CleanupResources();
+                    UnityEngine.Object.Destroy(c);
                 }
             }
-            ActiveControllers.Clear();
             RegisteredRadarUIs.Clear();
         }
     }
@@ -297,6 +276,25 @@ namespace F22RealismMod
 
         private bool initialized;
         private bool setupStarted;
+        private bool shutdown;
+        private bool capturedDisplay;
+        private bool modeInstalled;
+        private bool groundLayout;
+        private Radar savedRadar;
+        private bool savedCanToggleAG;
+        private bool savedAgMode;
+        private string savedAgModeText;
+        private bool savedAircraft, savedMissiles, savedGround, savedShips;
+        private float savedRotationRange, savedRotationSpeed;
+        private RawImage savedImage;
+        private bool savedImageActive;
+        private UnityEvent pageActivated;
+        private GroundRadarDispatcher savedDispatcher;
+        private bool savedDispatcherEnabled;
+        private GameObject savedEnemyTemplate, savedFriendlyTemplate;
+        private ObjectPool savedEnemyPool, savedFriendlyPool;
+        private GameObject enemyGnd, friendlyGnd;
+        private ObjectPool enemyPool, friendlyPool;
 
         private MFDRadarUI radarUI;
         private MFDPage radarPage;
@@ -305,8 +303,8 @@ namespace F22RealismMod
         private Image radialMaskImage;
         private Transform radarRefTf;
 
-        private MFDPage.MFDButtonInfo agModeBtn;
-        private MFDPage.MFDButtonInfo gpsSendBtn;
+        private F22PageButton agModeBtn;
+        private F22PageButton gpsSendBtn;
 
         private RawImage groundRadarImage;
         private GroundRadarDispatcher grDispatcher;
@@ -314,6 +312,8 @@ namespace F22RealismMod
         private RenderTexture radarRT;
         private RenderTexture radarLockedRT;
         private GameObject grDispatcherHost;
+        private GameObject camGo, imgGo;
+        private RenderTexture outputRT;
 
         private Texture2D enemyGroundTex;
         private Texture2D friendlyGroundTex;
@@ -345,7 +345,6 @@ namespace F22RealismMod
             if (setupStarted)
                 return;
             setupStarted = true;
-            AirGroundRadarPatch.Register(this);
             StartCoroutine(SetupAfterFrame(f22Root));
         }
 
@@ -354,13 +353,14 @@ namespace F22RealismMod
             // Wait one frame so MFDRadarUI.Awake/Start, RadarScopeSwitcher.Start, and MfdDepthFix finish.
             yield return null;
 
-            if (initialized || f22Root == null)
+            if (shutdown || initialized || f22Root == null)
                 yield break;
 
             Transform localTf = f22Root.transform.Find("Local");
             if (localTf == null || !localTf.gameObject.activeInHierarchy)
             {
                 // Remote multiplayer aircraft or vehicle configurator preview
+                Destroy(this);
                 yield break;
             }
 
@@ -371,6 +371,11 @@ namespace F22RealismMod
             catch (Exception ex)
             {
                 Main.LogError("Error initializing F-22A AIR/GND SAR radar mode: " + ex);
+            }
+            if (!initialized)
+            {
+                CleanupResources();
+                Destroy(this);
             }
         }
 
@@ -384,6 +389,24 @@ namespace F22RealismMod
             }
 
             radarPage = radarUI.mfdPage;
+            savedRadar = radarUI.playerRadar;
+            savedCanToggleAG = radarUI.canToggleAG;
+            savedAgMode = IsAgMode();
+            savedAgModeText = radarUI.agModeText != null ? radarUI.agModeText.text : null;
+            savedAircraft = savedRadar.detectAircraft;
+            savedMissiles = savedRadar.detectMissiles;
+            savedGround = savedRadar.detectGround;
+            savedShips = savedRadar.detectShips;
+            savedRotationRange = savedRadar.rotationRange;
+            savedRotationSpeed = savedRadar.rotationSpeed;
+            savedImage = radarUI.groundRadarImage;
+            savedImageActive = savedImage != null && savedImage.gameObject.activeSelf;
+            savedDispatcher = radarUI.grDispatcher;
+            savedDispatcherEnabled = savedDispatcher != null && savedDispatcher.enabled;
+            savedEnemyTemplate = radarUI.enemyGroundTemplate;
+            savedFriendlyTemplate = radarUI.friendlyGroundTemplate;
+            savedEnemyPool = EnemyGroundPoolField?.GetValue(radarUI) as ObjectPool;
+            savedFriendlyPool = FriendlyGroundPoolField?.GetValue(radarUI) as ObjectPool;
             scopeSwitcher = radarPage.GetComponent<RadarScopeSwitcher>();
             savedAirUiAngle = radarUI.uiAngle;
             savedLockedCamFovFactor = radarUI.gRadarLockedCamFovFactor;
@@ -411,6 +434,7 @@ namespace F22RealismMod
                 }
             }
 
+            capturedDisplay = true;
             // 1. Create ground/ship target icon templates and object pools
             SetupGroundIconPools();
 
@@ -421,6 +445,7 @@ namespace F22RealismMod
             //    Vanilla MFDRadarUI..ctor() initializes private agMode = true (designed for AH-94);
             //    force the F-22A RADAR MFD to always boot cleanly into AIR mode.
             AirGroundRadarPatch.RegisterRadarUI(radarUI);
+            modeInstalled = true;
             radarUI.canToggleAG = true;
             if (AgModeField != null)
             {
@@ -443,10 +468,8 @@ namespace F22RealismMod
             // 4. Install L1 ("AIR" / "GND") and B3 ("GPS-S") buttons on the RADAR MFD page
             InstallRadarPageButtons();
 
-            if (radarPage.OnActivatePage != null)
-            {
-                radarPage.OnActivatePage.AddListener(RefreshButtonLabels);
-            }
+            pageActivated = radarPage.OnActivatePage;
+            pageActivated?.AddListener(RefreshButtonLabels);
 
             lastAgState = IsAgMode();
             initialized = true;
@@ -464,42 +487,55 @@ namespace F22RealismMod
             Transform parentTf = radarUI.enemyIconTemplate.transform.parent;
 
             // Enemy ground/ship symbol: crisp hollow square with bright center pip (amber-red)
-            enemyGroundTex = CreateGroundIconTexture(isFriendly: false);
+            CreateGroundIconTexture(false, out enemyGroundTex);
             enemyGroundSprite = Sprite.Create(
                 enemyGroundTex,
                 new Rect(0, 0, enemyGroundTex.width, enemyGroundTex.height),
                 new Vector2(0.5f, 0.5f),
                 100f);
 
-            GameObject enemyGnd = Instantiate(radarUI.enemyIconTemplate, parentTf);
+            enemyGnd = Instantiate(radarUI.enemyIconTemplate, parentTf);
             enemyGnd.name = "enemyGroundIcon";
             ConfigureGroundTemplate(enemyGnd, enemyGroundSprite, new Color(1.0f, 0.45f, 0.10f, 1.0f));
             radarUI.enemyGroundTemplate = enemyGnd;
 
             // Friendly ground/ship symbol: crisp cyan circle-dot
-            friendlyGroundTex = CreateGroundIconTexture(isFriendly: true);
+            CreateGroundIconTexture(true, out friendlyGroundTex);
             friendlyGroundSprite = Sprite.Create(
                 friendlyGroundTex,
                 new Rect(0, 0, friendlyGroundTex.width, friendlyGroundTex.height),
                 new Vector2(0.5f, 0.5f),
                 100f);
 
-            GameObject friendlyGnd = Instantiate(radarUI.friendlyIconTemplate, parentTf);
+            friendlyGnd = Instantiate(radarUI.friendlyIconTemplate, parentTf);
             friendlyGnd.name = "friendlyGroundIcon";
             ConfigureGroundTemplate(friendlyGnd, friendlyGroundSprite, new Color(0.15f, 0.78f, 1.0f, 1.0f));
             radarUI.friendlyGroundTemplate = friendlyGnd;
 
             // MFDRadarUI.SetupPools() already ran in Start(), so build & assign the pools directly.
-            ObjectPool ePool = ObjectPool.CreateObjectPool(enemyGnd, 16, true, true);
-            ObjectPool fPool = ObjectPool.CreateObjectPool(friendlyGnd, 16, true, true);
-
-            if (EnemyGroundPoolField != null)
-                EnemyGroundPoolField.SetValue(radarUI, ePool);
-            if (FriendlyGroundPoolField != null)
-                FriendlyGroundPoolField.SetValue(radarUI, fPool);
+            enemyPool = CreateGroundPool(enemyGnd);
+            friendlyPool = CreateGroundPool(friendlyGnd);
+            EnemyGroundPoolField?.SetValue(radarUI, enemyPool);
+            FriendlyGroundPoolField?.SetValue(radarUI, friendlyPool);
 
             enemyGnd.SetActive(false);
             friendlyGnd.SetActive(false);
+        }
+
+        private static ObjectPool CreateGroundPool(GameObject template)
+        {
+            try
+            {
+                return ObjectPool.CreateObjectPool(template, 16, true, true);
+            }
+            catch
+            {
+                // The factory creates a separate host before populating the pool.
+                foreach (var pool in Resources.FindObjectsOfTypeAll<ObjectPool>())
+                    if (pool != null && pool.poolObject == template)
+                        pool.DestroyPool();
+                throw;
+            }
         }
 
         private static void ConfigureGroundTemplate(GameObject obj, Sprite sprite, Color tint)
@@ -533,10 +569,10 @@ namespace F22RealismMod
             }
         }
 
-        private static Texture2D CreateGroundIconTexture(bool isFriendly)
+        private static void CreateGroundIconTexture(bool isFriendly, out Texture2D tex)
         {
             const int size = 32;
-            Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
             tex.filterMode = FilterMode.Bilinear;
             tex.wrapMode = TextureWrapMode.Clamp;
 
@@ -573,10 +609,28 @@ namespace F22RealismMod
             }
 
             tex.Apply(false, false);
-            return tex;
         }
 
         private bool TrySetupGroundRadarRenderer()
+        {
+            bool installed = false;
+            try
+            {
+                installed = SetupGroundRadarRenderer();
+                return installed;
+            }
+            catch (Exception ex)
+            {
+                Main.LogWarn("Ground overlay unavailable; using contact blips only: " + ex);
+                return false;
+            }
+            finally
+            {
+                if (!installed) CleanupRenderer();
+            }
+        }
+
+        private bool SetupGroundRadarRenderer()
         {
             if (radialMaskTf == null || radarUI.playerRadar == null || radarUI.playerRadar.radarTransform == null)
                 return false;
@@ -604,13 +658,13 @@ namespace F22RealismMod
                 radarRT = new RenderTexture(srcGrd.radarRT.descriptor);
                 radarRT.name = "F22_GroundRadarCamRT";
                 radarRT.filterMode = srcGrd.radarRT.filterMode;
-                radarRT.Create();
+                if (!radarRT.Create()) return false;
             }
             else
             {
                 radarRT = new RenderTexture(32, 512, 16, RenderTextureFormat.ARGBFloat);
                 radarRT.name = "F22_GroundRadarCamRT";
-                radarRT.Create();
+                if (!radarRT.Create()) return false;
             }
 
             if (srcGrd.radarLockedRT != null)
@@ -618,19 +672,19 @@ namespace F22RealismMod
                 radarLockedRT = new RenderTexture(srcGrd.radarLockedRT.descriptor);
                 radarLockedRT.name = "F22_GroundRadarLockedRT";
                 radarLockedRT.filterMode = srcGrd.radarLockedRT.filterMode;
-                radarLockedRT.Create();
+                if (!radarLockedRT.Create()) return false;
             }
             else
             {
                 radarLockedRT = new RenderTexture(radarRT.descriptor);
                 radarLockedRT.name = "F22_GroundRadarLockedRT";
-                radarLockedRT.Create();
+                if (!radarLockedRT.Create()) return false;
             }
 
             // 2. Attach dedicated ground-mapping slice camera directly onto F-22A's sweeping RadarTf.
             //    Set StereoTargetEyeMask.None & targetTexture BEFORE fieldOfView so Unity never rejects
             //    FOV updates in VR ("Cannot set field of view on camera while VR is enabled").
-            GameObject camGo = new GameObject("F22GroundRadarCam");
+            camGo = new GameObject("F22GroundRadarCam");
             camGo.transform.SetParent(radarUI.playerRadar.radarTransform, false);
             camGo.transform.localPosition = Vector3.zero;
             camGo.transform.localRotation = Quaternion.identity;
@@ -658,7 +712,7 @@ namespace F22RealismMod
             //    (RadarRefTf counter-rotates radialMask's -130 deg Z rotation back to upright and sits
             //    at the exact radar sweep origin, behind rings, scan line, cursor, and target icons).
             Transform imageParent = radarRefTf != null ? radarRefTf : radialMaskTf;
-            GameObject imgGo = new GameObject("F22GroundRadarImage", typeof(RectTransform), typeof(CanvasRenderer), typeof(RawImage));
+            imgGo = new GameObject("F22GroundRadarImage", typeof(RectTransform), typeof(CanvasRenderer), typeof(RawImage));
             imgGo.layer = imageParent.gameObject.layer;
             imgGo.transform.SetParent(imageParent, false);
             imgGo.transform.SetAsFirstSibling();
@@ -715,16 +769,12 @@ namespace F22RealismMod
                 GrInitializeMethod.Invoke(grDispatcher, null);
             }
 
-            if (grDispatcher.outputRT == null)
+            // A fresh dispatcher with no input outputRT creates its own target.
+            // Never release a later replacement (the game can bind a shared RT).
+            outputRT = grDispatcher.outputRT;
+            if (outputRT == null || !outputRT.IsCreated())
             {
                 Main.LogWarn("GroundRadarDispatcher.Initialize() failed to allocate outputRT; disabling GPU terrain overlay.");
-                Destroy(imgGo);
-                Destroy(grDispatcherHost);
-                Destroy(camGo);
-                groundRadarImage = null;
-                grDispatcher = null;
-                grDispatcherHost = null;
-                groundRadarCam = null;
                 return false;
             }
 
@@ -752,7 +802,7 @@ namespace F22RealismMod
             bool agNow = IsAgMode();
 
             // L1: AIR / GND toggle
-            agModeBtn = new MFDPage.MFDButtonInfo
+            var agButton = new MFDPage.MFDButtonInfo
             {
                 button = MFD.MFDButtons.L1,
                 label = agNow ? "GND" : "AIR",
@@ -761,10 +811,11 @@ namespace F22RealismMod
                 OnHold = new UnityEvent(),
                 OnRelease = new UnityEvent()
             };
-            agModeBtn.OnPress.AddListener(OnAgModeButtonPressed);
+            agButton.OnPress.AddListener(OnAgModeButtonPressed);
+            agModeBtn = new F22PageButton(radarPage, agButton);
 
             // B3: GPS-S (shown in GND mode; sends hard-locked OR cursor-snapped surface target to GPS)
-            gpsSendBtn = new MFDPage.MFDButtonInfo
+            var gpsButton = new MFDPage.MFDButtonInfo
             {
                 button = MFD.MFDButtons.B3,
                 label = agNow ? "GPS-S" : "",
@@ -773,29 +824,9 @@ namespace F22RealismMod
                 OnHold = new UnityEvent(),
                 OnRelease = new UnityEvent()
             };
-            gpsSendBtn.OnPress.AddListener(OnGpsSendButtonPressed);
-
-            UpsertPageButton(radarPage, agModeBtn);
-            UpsertPageButton(radarPage, gpsSendBtn);
+            gpsButton.OnPress.AddListener(OnGpsSendButtonPressed);
+            gpsSendBtn = new F22PageButton(radarPage, gpsButton);
             RefreshButtonLabels();
-        }
-
-        private static void UpsertPageButton(MFDPage page, MFDPage.MFDButtonInfo btn)
-        {
-            MFDPage.MFDButtonInfo[] existing = page.buttons ?? new MFDPage.MFDButtonInfo[0];
-            for (int i = 0; i < existing.Length; i++)
-            {
-                if (existing[i] != null && existing[i].button == btn.button)
-                {
-                    existing[i] = btn;
-                    return;
-                }
-            }
-
-            MFDPage.MFDButtonInfo[] expanded = new MFDPage.MFDButtonInfo[existing.Length + 1];
-            Array.Copy(existing, expanded, existing.Length);
-            expanded[existing.Length] = btn;
-            page.buttons = expanded;
         }
 
         private void OnAgModeButtonPressed()
@@ -886,6 +917,7 @@ namespace F22RealismMod
 
             if (isAG)
             {
+                groundLayout = true;
                 // Single-click hard-lock -> immediate Spotlight SAR zoom & GPS-S in GND mode
                 radarUI.doMultiTrack = false;
                 radarUI.allowShootOnTWS = false;
@@ -927,28 +959,7 @@ namespace F22RealismMod
             }
             else
             {
-                // Restore F-22A's original A/A TWS, scope geometry, radialMask, haltScanOnLocked, and prior PPI/B-Scope choice
-                radarUI.doMultiTrack = savedDoMultiTrack;
-                radarUI.allowShootOnTWS = savedAllowShootOnTWS;
-                radarUI.uiAngle = savedAirUiAngle;
-
-                if (radialMaskImage != null && radialMaskTf != null && radarRefTf != null)
-                {
-                    radialMaskImage.fillAmount = savedMaskFillAmount;
-                    radialMaskTf.localRotation = savedMaskLocalRot;
-                    radarRefTf.localRotation = savedRefLocalRot;
-                    radarRefTf.localPosition = savedRefLocalPos;
-                }
-
-                if (radarUI.playerRadar != null && savedHaltScanOnLocked != null)
-                {
-                    radarUI.playerRadar.haltScanOnLocked = savedHaltScanOnLocked;
-                }
-
-                if (scopeSwitcher != null && wasBScopeBeforeAG && SetToBScopeMethod != null)
-                {
-                    SetToBScopeMethod.Invoke(scopeSwitcher, null);
-                }
+                RestoreAirLayout();
             }
 
             if (SetupDisplayMethod != null)
@@ -961,20 +972,35 @@ namespace F22RealismMod
             RefreshButtonLabels();
         }
 
+        private void RestoreAirLayout()
+        {
+            radarUI.doMultiTrack = savedDoMultiTrack;
+            radarUI.allowShootOnTWS = savedAllowShootOnTWS;
+            radarUI.uiAngle = savedAirUiAngle;
+            if (radialMaskImage != null) radialMaskImage.fillAmount = savedMaskFillAmount;
+            if (radialMaskTf != null) radialMaskTf.localRotation = savedMaskLocalRot;
+            if (radarRefTf != null)
+            {
+                radarRefTf.localRotation = savedRefLocalRot;
+                radarRefTf.localPosition = savedRefLocalPos;
+            }
+            if (savedRadar != null) savedRadar.haltScanOnLocked = savedHaltScanOnLocked;
+            groundLayout = false;
+            if (scopeSwitcher != null && wasBScopeBeforeAG)
+                SetToBScopeMethod?.Invoke(scopeSwitcher, null);
+        }
+
         private void RefreshButtonLabels()
         {
-            if (radarPage == null || radarUI == null)
+            if (shutdown || radarPage == null || radarUI == null)
                 return;
 
             bool agNow = IsAgMode();
 
             if (agModeBtn != null)
             {
-                agModeBtn.label = agNow ? "GND" : "AIR";
-                if (radarPage.isOpen && radarPage.mfd != null)
-                {
-                    radarPage.SetPageButton(agModeBtn);
-                }
+                agModeBtn.Button.label = agNow ? "GND" : "AIR";
+                agModeBtn.Refresh();
             }
 
             if (gpsSendBtn != null)
@@ -984,12 +1010,9 @@ namespace F22RealismMod
                 {
                     gpsLbl = (Time.time < gpsFlashUntil) ? "GPS*" : "GPS-S";
                 }
-                gpsSendBtn.label = gpsLbl;
+                gpsSendBtn.Button.label = gpsLbl;
                 lastGpsLabel = gpsLbl;
-                if (radarPage.isOpen && radarPage.mfd != null)
-                {
-                    radarPage.SetPageButton(gpsSendBtn);
-                }
+                gpsSendBtn.Refresh();
             }
         }
 
@@ -1061,79 +1084,146 @@ namespace F22RealismMod
 
         internal void CleanupResources()
         {
+            if (shutdown) return;
+            shutdown = true;
+            initialized = false;
+            enabled = false;
+            StopAllCoroutines();
+            AirGroundRadarPatch.UnregisterRadarUI(radarUI);
+
+            pageActivated?.RemoveListener(RefreshButtonLabels);
+            pageActivated = null;
+            if (agModeBtn != null) agModeBtn.Button.OnPress.RemoveListener(OnAgModeButtonPressed);
+            if (gpsSendBtn != null) gpsSendBtn.Button.OnPress.RemoveListener(OnGpsSendButtonPressed);
+
+            try
+            {
+                // Exit through the normal display path while its pools are still valid.
+                if (modeInstalled && radarUI != null && IsAgMode())
+                    radarUI.ToggleAGMode();
+            }
+            catch (Exception ex)
+            {
+                Main.LogWarn("Could not finish closing ground display: " + ex);
+            }
+            finally
+            {
+                if (radarUI != null) radarUI.OnToggledAGMode -= HandleToggledAGMode;
+                RestoreDisplay();
+                CleanupRenderer();
+                if (enemyPool != null) enemyPool.DestroyPool();
+                if (friendlyPool != null) friendlyPool.DestroyPool();
+                if (enemyGnd != null) Destroy(enemyGnd);
+                if (friendlyGnd != null) Destroy(friendlyGnd);
+                if (enemyGroundSprite != null) Destroy(enemyGroundSprite);
+                if (friendlyGroundSprite != null) Destroy(friendlyGroundSprite);
+                if (enemyGroundTex != null) Destroy(enemyGroundTex);
+                if (friendlyGroundTex != null) Destroy(friendlyGroundTex);
+                gpsSendBtn?.Restore();
+                agModeBtn?.Restore();
+                gpsSendBtn = agModeBtn = null;
+                radarUI = null;
+                radarPage = null;
+                savedRadar = null;
+            }
+        }
+
+        private void RestoreDisplay()
+        {
+            if (!capturedDisplay) return;
+            if (modeInstalled && savedRadar != null)
+            {
+                savedRadar.detectAircraft = savedAircraft;
+                savedRadar.detectMissiles = savedMissiles;
+                savedRadar.detectGround = savedGround;
+                savedRadar.detectShips = savedShips;
+                savedRadar.rotationRange = savedRotationRange;
+                savedRadar.rotationSpeed = savedRotationSpeed;
+                savedRadar.haltScanOnLocked = savedHaltScanOnLocked;
+            }
+            if (radarUI == null) return;
+            if (ReferenceEquals(radarUI.enemyGroundTemplate, enemyGnd))
+                radarUI.enemyGroundTemplate = savedEnemyTemplate;
+            if (ReferenceEquals(radarUI.friendlyGroundTemplate, friendlyGnd))
+                radarUI.friendlyGroundTemplate = savedFriendlyTemplate;
+            if (enemyPool != null && ReferenceEquals(EnemyGroundPoolField?.GetValue(radarUI), enemyPool))
+                EnemyGroundPoolField.SetValue(radarUI, savedEnemyPool);
+            if (friendlyPool != null && ReferenceEquals(FriendlyGroundPoolField?.GetValue(radarUI), friendlyPool))
+                FriendlyGroundPoolField.SetValue(radarUI, savedFriendlyPool);
+            if (!modeInstalled) return;
+
+            radarUI.canToggleAG = savedCanToggleAG;
+            AgModeField?.SetValue(radarUI, savedAgMode);
+            if (radarUI.agModeText != null) radarUI.agModeText.text = savedAgModeText;
+            if (savedDispatcher != null && radarUI.grDispatcher == savedDispatcher)
+                savedDispatcher.enabled = savedDispatcherEnabled;
+            if (savedImage != null && radarUI.groundRadarImage == savedImage)
+                savedImage.gameObject.SetActive(savedImageActive);
+            if (groundLayout)
+            {
+                try
+                {
+                    RestoreAirLayout();
+                }
+                catch (TargetInvocationException ex)
+                {
+                    Main.LogWarn("Could not restore scope view: " + ex.InnerException);
+                }
+            }
+        }
+
+        private void CleanupRenderer()
+        {
             if (radarUI != null)
             {
-                radarUI.OnToggledAGMode -= HandleToggledAGMode;
-                if (radarUI.grDispatcher == grDispatcher)
-                    radarUI.grDispatcher = null;
-                if (radarUI.groundRadarImage == groundRadarImage)
-                    radarUI.groundRadarImage = null;
-                radarUI.gRadarLockedCamFovFactor = savedLockedCamFovFactor;
-                AirGroundRadarPatch.UnregisterRadarUI(radarUI);
+                if (!ReferenceEquals(grDispatcher, null) && ReferenceEquals(radarUI.grDispatcher, grDispatcher))
+                {
+                    radarUI.grDispatcher = savedDispatcher;
+                    radarUI.gRadarLockedCamFovFactor = savedLockedCamFovFactor;
+                }
+                if (!ReferenceEquals(groundRadarImage, null) && ReferenceEquals(radarUI.groundRadarImage, groundRadarImage))
+                    radarUI.groundRadarImage = savedImage;
             }
-
-            if (groundRadarImage != null)
+            if (grDispatcher != null)
             {
-                Destroy(groundRadarImage.gameObject);
-                groundRadarImage = null;
+                grDispatcher.enabled = false;
+                // Initialize may have allocated the texture before throwing.
+                if (ReferenceEquals(outputRT, null)) outputRT = grDispatcher.outputRT;
+                grDispatcher.outputRT = null;
+                grDispatcher.radarRT = null;
+                grDispatcher.radarLockedRT = null;
             }
-
-            if (grDispatcherHost != null)
-            {
-                Destroy(grDispatcherHost);
-                grDispatcherHost = null;
-                grDispatcher = null;
-            }
-
+            if (groundRadarImage != null) groundRadarImage.texture = null;
             if (groundRadarCam != null)
             {
-                Destroy(groundRadarCam.gameObject);
-                groundRadarCam = null;
+                groundRadarCam.enabled = false;
+                groundRadarCam.targetTexture = null;
             }
+            if (imgGo != null) Destroy(imgGo);
+            if (grDispatcherHost != null) Destroy(grDispatcherHost);
+            if (camGo != null) Destroy(camGo);
+            imgGo = grDispatcherHost = camGo = null;
+            groundRadarImage = null;
+            groundRadarCam = null;
+            grDispatcher = null;
+            ReleaseTexture(ref outputRT);
+            ReleaseTexture(ref radarRT);
+            ReleaseTexture(ref radarLockedRT);
+        }
 
-            if (radarRT != null)
+        private static void ReleaseTexture(ref RenderTexture texture)
+        {
+            if (texture != null)
             {
-                radarRT.Release();
-                Destroy(radarRT);
-                radarRT = null;
+                if (texture.IsCreated()) texture.Release();
+                Destroy(texture);
             }
-
-            if (radarLockedRT != null)
-            {
-                radarLockedRT.Release();
-                Destroy(radarLockedRT);
-                radarLockedRT = null;
-            }
-
-            if (enemyGroundSprite != null)
-            {
-                Destroy(enemyGroundSprite);
-                enemyGroundSprite = null;
-            }
-
-            if (friendlyGroundSprite != null)
-            {
-                Destroy(friendlyGroundSprite);
-                friendlyGroundSprite = null;
-            }
-
-            if (enemyGroundTex != null)
-            {
-                Destroy(enemyGroundTex);
-                enemyGroundTex = null;
-            }
-
-            if (friendlyGroundTex != null)
-            {
-                Destroy(friendlyGroundTex);
-                friendlyGroundTex = null;
-            }
+            texture = null;
         }
 
         private void OnDestroy()
         {
             CleanupResources();
-            AirGroundRadarPatch.Unregister(this);
         }
     }
 }

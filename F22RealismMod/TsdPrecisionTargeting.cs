@@ -63,7 +63,14 @@ namespace F22RealismMod
             bool shouldShow = (isSurface || isSlow) && hasFix;
             if (tsd.gpsSendButtonObj.activeSelf != shouldShow)
             {
-                tsd.gpsSendButtonObj.SetActive(shouldShow);
+                var button = tsd.gpsSendButtonObj;
+                var state = button.GetComponent<F22GpsButtonState>();
+                if (state == null)
+                {
+                    state = button.AddComponent<F22GpsButtonState>();
+                    state.Previous = button.activeSelf;
+                }
+                button.SetActive(shouldShow);
             }
         }
 
@@ -72,6 +79,10 @@ namespace F22RealismMod
             if (!IsF22GameObject(f22Root))
                 return;
 
+            RaptorApg77SarController sar = f22Root.GetComponent<RaptorApg77SarController>();
+            if (sar == null)
+                sar = f22Root.AddComponent<RaptorApg77SarController>();
+
             // 1. Upgrade AN/ALR-94 passive RWR geolocation precision
             ModuleRWR[] rwrs = f22Root.GetComponentsInChildren<ModuleRWR>(true);
             for (int i = 0; i < rwrs.Length; i++)
@@ -79,6 +90,7 @@ namespace F22RealismMod
                 if (rwrs[i] != null && rwrs[i].rwrPrecision > Alr94PrecisionDeg)
                 {
                     float oldPrec = rwrs[i].rwrPrecision;
+                    sar.RememberPrecision(rwrs[i], oldPrec);
                     rwrs[i].rwrPrecision = Alr94PrecisionDeg;
                     Main.Log("AN/ALR-94 precision upgraded on " + rwrs[i].gameObject.name +
                              ": " + oldPrec.ToString("0.00") + " -> " + Alr94PrecisionDeg.ToString("0.00") + " deg.");
@@ -86,13 +98,29 @@ namespace F22RealismMod
             }
 
             // 2. Attach APG-77 SAR ground/surface controller
-            RaptorApg77SarController sar = f22Root.GetComponent<RaptorApg77SarController>();
-            if (sar == null)
-            {
-                sar = f22Root.AddComponent<RaptorApg77SarController>();
-            }
             sar.InitializeForVehicle(f22Root);
         }
+
+        internal static void Cleanup()
+        {
+            foreach (var controller in Resources.FindObjectsOfTypeAll<RaptorApg77SarController>())
+            {
+                if (controller == null) continue;
+                controller.Shutdown();
+                UnityEngine.Object.Destroy(controller);
+            }
+            foreach (var state in Resources.FindObjectsOfTypeAll<F22GpsButtonState>())
+            {
+                if (state == null) continue;
+                state.gameObject.SetActive(state.Previous);
+                UnityEngine.Object.Destroy(state);
+            }
+        }
+    }
+
+    internal sealed class F22GpsButtonState : MonoBehaviour
+    {
+        public bool Previous;
     }
 
     /// <summary>
@@ -118,7 +146,49 @@ namespace F22RealismMod
         private Radar radar;
         private TacticalSituationController tsc;
         private MFDPage tsdMfdPage;
-        private MFDPage.MFDButtonInfo sarButtonInfo;
+        private F22PageButton sarButton;
+        private UnityEvent pageActivated;
+        private Dictionary<ModuleRWR, float> previousPrecision;
+        private bool shutdown;
+
+        internal void RememberPrecision(ModuleRWR module, float value)
+        {
+            if (previousPrecision == null) previousPrecision = new Dictionary<ModuleRWR, float>();
+            if (!previousPrecision.ContainsKey(module)) previousPrecision.Add(module, value);
+        }
+
+        internal void Shutdown()
+        {
+            if (shutdown) return;
+            shutdown = true;
+            enabled = false;
+            initialized = false;
+            StopAllCoroutines();
+            if (previousPrecision != null)
+            {
+                foreach (var pair in previousPrecision)
+                    if (pair.Key != null && pair.Key.rwrPrecision == TsdPrecisionTargeting.Alr94PrecisionDeg)
+                        pair.Key.rwrPrecision = pair.Value;
+                previousPrecision = null;
+            }
+            if (sarButton != null)
+            {
+                pageActivated?.RemoveListener(RefreshSarButtonLabel);
+                pageActivated = null;
+                sarButton.Button.OnPress.RemoveListener(ToggleSar);
+                sarButton.Restore();
+                sarButton = null;
+            }
+            tsdMfdPage = null;
+            myActor = null;
+            radar = null;
+            tsc = null;
+        }
+
+        private void OnDestroy()
+        {
+            Shutdown();
+        }
 
         private bool initialized;
         private bool initStarted;
@@ -139,14 +209,15 @@ namespace F22RealismMod
             // Wait one frame so SetupForFlight / SetupForFlightMP activates Local vs Remote cleanly
             yield return null;
 
-            if (initialized || f22Root == null)
+            if (shutdown || initialized || f22Root == null)
                 yield break;
 
             Transform localTf = f22Root.transform.Find("Local");
             if (localTf == null || !localTf.gameObject.activeInHierarchy)
             {
-                // Remote multiplayer aircraft or configurator preview
-                Destroy(this);
+                // Keep only the rollback data if this instance had its own override.
+                if (previousPrecision == null) Destroy(this);
+                else enabled = false;
                 yield break;
             }
 
@@ -166,7 +237,17 @@ namespace F22RealismMod
                 }
             }
 
-            WireSarButton();
+            try
+            {
+                WireSarButton();
+            }
+            catch (Exception ex)
+            {
+                Main.LogError("Could not install TSD button: " + ex);
+                Shutdown();
+                Destroy(this);
+                yield break;
+            }
             initialized = true;
             nextSweepTime = Time.time + 1.0f;
 
@@ -176,20 +257,10 @@ namespace F22RealismMod
 
         private void WireSarButton()
         {
-            if (tsdMfdPage == null || sarButtonInfo != null)
+            if (tsdMfdPage == null || sarButton != null || F22PageButton.IsOccupied(tsdMfdPage, MFD.MFDButtons.L3))
                 return;
 
-            MFDPage.MFDButtonInfo[] existing = tsdMfdPage.buttons ?? new MFDPage.MFDButtonInfo[0];
-            for (int i = 0; i < existing.Length; i++)
-            {
-                if (existing[i] != null && existing[i].button == MFD.MFDButtons.L3)
-                {
-                    sarButtonInfo = existing[i];
-                    return;
-                }
-            }
-
-            sarButtonInfo = new MFDPage.MFDButtonInfo
+            var sarButtonInfo = new MFDPage.MFDButtonInfo
             {
                 button = MFD.MFDButtons.L3,
                 label = GetSarLabel(),
@@ -200,15 +271,10 @@ namespace F22RealismMod
             };
             sarButtonInfo.OnPress.AddListener(ToggleSar);
 
-            var updated = new MFDPage.MFDButtonInfo[existing.Length + 1];
-            Array.Copy(existing, updated, existing.Length);
-            updated[existing.Length] = sarButtonInfo;
-            tsdMfdPage.buttons = updated;
+            sarButton = new F22PageButton(tsdMfdPage, sarButtonInfo);
 
-            if (tsdMfdPage.OnActivatePage != null)
-            {
-                tsdMfdPage.OnActivatePage.AddListener(RefreshSarButtonLabel);
-            }
+            pageActivated = tsdMfdPage.OnActivatePage;
+            pageActivated?.AddListener(RefreshSarButtonLabel);
 
             RefreshSarButtonLabel();
         }
@@ -234,18 +300,14 @@ namespace F22RealismMod
 
         private void RefreshSarButtonLabel()
         {
-            if (sarButtonInfo == null || tsdMfdPage == null)
+            if (sarButton == null || tsdMfdPage == null)
                 return;
 
             bool rdrOn = radar != null && radar.radarEnabled && !radar.destroyed;
             lastLabelRadarOn = rdrOn;
             lastLabelSarEnabled = sarEnabled;
-            sarButtonInfo.label = GetSarLabel();
-
-            if (tsdMfdPage.isOpen && tsdMfdPage.mfd != null)
-            {
-                tsdMfdPage.SetPageButton(sarButtonInfo);
-            }
+            sarButton.Button.label = GetSarLabel();
+            sarButton.Refresh();
         }
 
         private void Update()
@@ -254,7 +316,7 @@ namespace F22RealismMod
                 return;
 
             bool rdrOn = radar != null && radar.radarEnabled && !radar.destroyed;
-            if (rdrOn != lastLabelRadarOn || sarEnabled != lastLabelSarEnabled)
+            if (sarButton != null && (rdrOn != lastLabelRadarOn || sarEnabled != lastLabelSarEnabled))
             {
                 RefreshSarButtonLabel();
             }
