@@ -37,6 +37,13 @@ You only need to subscribe to the aircraft you want to fly; the adapter detects 
 ### v1.0.1 — Startup Custom-Aircraft Loadout Preservation Fix
 - **Saved Loadout Truncation Fix (`LegacyAircraftFix.cs`):** Patched `CampaignSave.LoadFromConfigNode` to preserve saved hardpoints at index 7+ (`HP 7–11` on F-16C, `HP 7–10` on F-22A and A-10D) when `PilotSaveManager.LoadPilotsFromFile()` runs before async-loaded custom aircraft finish registering (which previously fell back to `AV-42C`'s 7-hardpoint limit and wiped those stations empty in the ready room).
 
+### v1.0.2 — Aircraft Slot and Workshop Compatibility Fixes
+This patch gives the fixes already included in the v1.0.1 GitHub build a distinct version number.
+
+- **Mission Slots:** The adapter leaves existing custom aircraft and helicopter slots untouched. Only the host can convert eligible donor slots in PvE.
+- **Workshop Compatibility:** The adapter rescans Workshop content and recognizes aircraft that finish loading later, improving compatibility with other mods.
+- **Loadout and Cockpit Displays:** Equip and Detach are enabled only when the action is available. MFDs no longer shift position when the mod reloads.
+
 ## Building
 
 Requires VTOL VR and VTOL VR Mod Loader installed at the default Steam paths (configurable via `VtolManaged` / `ModLoaderManaged` in `CustomAircraftAdapter.csproj`):
