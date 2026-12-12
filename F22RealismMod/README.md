@@ -36,6 +36,13 @@ All F-22A 3D models, cockpit, textures, audio, flight systems, and base aircraft
 ### v1.0.3 — External AGM-161 Pylon Fit Fix
 - **Flush AGM-161 Wing Mounting (`ExternalHardpointsPatch.cs`):** Trimmed the oversized `33.7 cm` vertical drop-spacer inherited from vanilla `fa26_agm161` down to a `13.5 cm` ejector shoe (`launcher` scale `(0.72, 1.65, 0.98)`) and raised `hpTf` from `-32.6 cm` to `-13.1 cm` (matching `fa26_agm89x1`) so external AGM-161s mount flush underneath the F-22A's stealth wing pylons without double-stacking.
 
+### v1.0.4 — Auto-GCAS Handoff and Cockpit Display Fixes
+This patch gives the fixes already included in the v1.0.3 GitHub build a distinct version number.
+
+- **Auto-GCAS:** Control returns smoothly to the pilot after recovery. Automatic control inputs and warnings no longer linger.
+- **TSD Labels:** The mod no longer overwrites existing L3 button labels.
+- **Mod Reloads:** Unloading the mod restores the original cockpit pages and loadout layout. Reloading no longer causes duplicate updates or leaves old display graphics in place.
+
 ## Building
 
 ```powershell
