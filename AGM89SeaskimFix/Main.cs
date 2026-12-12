@@ -1,4 +1,3 @@
-using System;
 using ModLoader.Framework;
 using ModLoader.Framework.Attributes;
 using UnityEngine;
@@ -28,8 +27,12 @@ namespace AGM89SeaskimFix
 
         public override void UnLoad()
         {
-            Log("Unloading AGM89SeaskimFix.");
+            if (!ReferenceEquals(Instance, this))
+                return;
+
+            Instance = null;
             AGM89SeaskimLogic.Cleanup();
+            Log("Unloading AGM89SeaskimFix.");
         }
     }
 }
