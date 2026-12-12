@@ -35,8 +35,12 @@ namespace F22RealismMod
     /// </summary>
     internal static class MissileRealismPatch
     {
-        private static readonly HashSet<int> SubscribedAim9XLaunchers = new HashSet<int>();
-        private static readonly HashSet<int> SubscribedAim260Launchers = new HashSet<int>();
+        private static readonly HashSet<MissileLauncher> SubscribedAim9XLaunchers = new HashSet<MissileLauncher>();
+        private static readonly HashSet<MissileLauncher> SubscribedAim260Launchers = new HashSet<MissileLauncher>();
+        private static readonly List<(DynamicLaunchZone Zone, MissileDLZData Original)> ZoneOverrides =
+            new List<(DynamicLaunchZone, MissileDLZData)>();
+        private static readonly List<(Missile Missile, MissileDLZData Original)> MissileOverrides =
+            new List<(Missile, MissileDLZData)>();
 
         private static readonly AccessTools.FieldRef<LockingRadar, float> LockingRadarRangeSqrRef =
             AccessTools.FieldRefAccess<LockingRadar, float>("rangeSqr");
@@ -67,13 +71,35 @@ namespace F22RealismMod
 
         public static void Cleanup()
         {
+            foreach (var launcher in SubscribedAim9XLaunchers)
+            {
+                if (launcher != null)
+                    launcher.OnLoadMissile -= TuneAim9X;
+            }
+            foreach (var launcher in SubscribedAim260Launchers)
+            {
+                if (launcher != null)
+                    launcher.OnLoadMissile -= TuneAim260A;
+            }
             SubscribedAim9XLaunchers.Clear();
             SubscribedAim260Launchers.Clear();
-            if (cachedAim260DlzData != null)
+
+            // Leave replacements made by other mods alone.
+            foreach (var entry in ZoneOverrides)
             {
-                UnityEngine.Object.Destroy(cachedAim260DlzData);
-                cachedAim260DlzData = null;
+                if (entry.Zone != null && entry.Zone.missileDlzData == cachedAim260DlzData)
+                    entry.Zone.missileDlzData = entry.Original;
             }
+            foreach (var entry in MissileOverrides)
+            {
+                if (entry.Missile != null && entry.Missile.dlzData == cachedAim260DlzData)
+                    entry.Missile.dlzData = entry.Original;
+            }
+            ZoneOverrides.Clear();
+            MissileOverrides.Clear();
+            if (cachedAim260DlzData != null)
+                UnityEngine.Object.Destroy(cachedAim260DlzData);
+            cachedAim260DlzData = null;
         }
 
         /// <summary>
@@ -140,11 +166,13 @@ namespace F22RealismMod
                 return;
 
             MissileLauncher ml = hpml.ml;
-            int mlId = ml.GetInstanceID();
+            SubscribedAim9XLaunchers.RemoveWhere(launcher => launcher == null);
+            SubscribedAim260Launchers.RemoveWhere(launcher => launcher == null);
+            ZoneOverrides.RemoveAll(entry => entry.Zone == null || entry.Zone.missileDlzData != cachedAim260DlzData);
 
             if (isAim9X)
             {
-                if (SubscribedAim9XLaunchers.Add(mlId))
+                if (SubscribedAim9XLaunchers.Add(ml))
                 {
                     ml.OnLoadMissile += TuneAim9X;
                 }
@@ -153,12 +181,13 @@ namespace F22RealismMod
             else if (isAim260)
             {
                 MissileDLZData jatmDlz = GetOrCreateAim260DlzData();
-                if (jatmDlz != null && hpml.dlz != null)
+                if (jatmDlz != null && hpml.dlz != null && hpml.dlz.missileDlzData != jatmDlz)
                 {
+                    ZoneOverrides.Add((hpml.dlz, hpml.dlz.missileDlzData));
                     hpml.dlz.missileDlzData = jatmDlz;
                 }
 
-                if (SubscribedAim260Launchers.Add(mlId))
+                if (SubscribedAim260Launchers.Add(ml))
                 {
                     ml.OnLoadMissile += TuneAim260A;
                     Main.Log("Equipped AIM-260A JATM launcher '" + baseName +
@@ -234,8 +263,10 @@ namespace F22RealismMod
             }
 
             MissileDLZData jatmDlz = GetOrCreateAim260DlzData();
-            if (jatmDlz != null)
+            MissileOverrides.RemoveAll(entry => entry.Missile == null || entry.Missile.dlzData != cachedAim260DlzData);
+            if (jatmDlz != null && m.dlzData != jatmDlz)
             {
+                MissileOverrides.Add((m, m.dlzData));
                 m.dlzData = jatmDlz;
             }
 

@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using HarmonyLib;
 using UnityEngine;
@@ -32,58 +31,118 @@ namespace F22RealismMod
     /// </summary>
     internal static class AutoGcasRegistry
     {
-        private static readonly Dictionary<int, AutoGcasController> ByFlightAssistId =
-            new Dictionary<int, AutoGcasController>();
+        private static readonly Dictionary<int, AssistBinding> ByFlightAssistId =
+            new Dictionary<int, AssistBinding>();
+        private static readonly List<AutoGcasController> Controllers = new List<AutoGcasController>();
+        private static WeakReference unloadedMod;
+
+        internal static bool Unloaded => unloadedMod != null && ReferenceEquals(unloadedMod.Target, Main.Instance);
 
         internal static readonly AccessTools.FieldRef<FlightAssist, Vector3> FlightAssistStickRef =
             AccessTools.FieldRefAccess<FlightAssist, Vector3>("stick");
 
         public static void AttachIfF22(PlayerVehicleSetup pvs)
         {
-            if (pvs == null || pvs.gameObject == null)
+            if (Unloaded || pvs == null || pvs.gameObject == null)
                 return;
 
             if (!TsdPrecisionTargeting.IsF22GameObject(pvs.gameObject))
                 return;
 
-            if (pvs.gameObject.GetComponent<AutoGcasController>() != null)
-                return;
-
-            pvs.gameObject.AddComponent<AutoGcasController>();
-        }
-
-        internal static void RegisterFlightAssist(FlightAssist fa, AutoGcasController ctrl)
-        {
-            if (fa != null && ctrl != null)
+            var controller = pvs.gameObject.GetComponent<AutoGcasController>();
+            if (controller == null)
             {
-                ByFlightAssistId[fa.GetInstanceID()] = ctrl;
+                pvs.gameObject.AddComponent<AutoGcasController>();
+            }
+            else
+            {
+                // Setup can run again on a pooled airframe with different components.
+                controller.enabled = false;
+                controller.enabled = true;
             }
         }
 
-        internal static void UnregisterController(AutoGcasController ctrl)
+        internal static void Track(AutoGcasController controller)
         {
-            if (ctrl == null) return;
-            var remove = new List<int>();
-            foreach (var kv in ByFlightAssistId)
-            {
-                if (kv.Value == ctrl || kv.Value == null)
-                    remove.Add(kv.Key);
-            }
-            for (int i = 0; i < remove.Count; i++)
-                ByFlightAssistId.Remove(remove[i]);
+            if (!Controllers.Contains(controller)) Controllers.Add(controller);
         }
 
-        internal static bool TryGetController(FlightAssist fa, out AutoGcasController ctrl)
+        internal static void Forget(AutoGcasController controller)
         {
-            if (fa != null && ByFlightAssistId.TryGetValue(fa.GetInstanceID(), out ctrl) && ctrl != null)
+            Controllers.Remove(controller);
+        }
+
+        internal static void Register(AssistBinding binding)
+        {
+            ByFlightAssistId[binding.Id] = binding;
+        }
+
+        internal static void Unregister(AssistBinding binding)
+        {
+            AssistBinding current;
+            if (ByFlightAssistId.TryGetValue(binding.Id, out current) && current == binding)
+                ByFlightAssistId.Remove(binding.Id);
+        }
+
+        internal static bool TryGetBinding(FlightAssist fa, out AssistBinding binding)
+        {
+            if (fa != null && ByFlightAssistId.TryGetValue(fa.GetInstanceID(), out binding) &&
+                binding.Assist == fa && binding.Controller != null && binding.Controller.HasLocalControl())
                 return true;
-            ctrl = null;
+            binding = null;
             return false;
         }
 
         public static void Cleanup()
         {
+            unloadedMod = new WeakReference(Main.Instance);
+            // Includes controllers waiting for their first frame or a local cockpit.
+            while (Controllers.Count > 0)
+            {
+                int last = Controllers.Count - 1;
+                var controller = Controllers[last];
+                Controllers.RemoveAt(last);
+                if (controller == null) continue;
+                controller.enabled = false;
+                UnityEngine.Object.Destroy(controller);
+            }
             ByFlightAssistId.Clear();
+        }
+    }
+
+    internal sealed class AssistBinding
+    {
+        internal readonly AutoGcasController Controller;
+        internal readonly FlightAssist Assist;
+        internal readonly int Id;
+        internal ControlHandoff Input;
+
+        internal AssistBinding(AutoGcasController controller, FlightAssist assist)
+        {
+            Controller = controller;
+            Assist = assist;
+            Id = assist.GetInstanceID();
+            Input.Pilot = AutoGcasRegistry.FlightAssistStickRef(assist);
+        }
+    }
+
+    internal struct ControlHandoff
+    {
+        internal Vector3 Pilot;
+        private bool applied;
+
+        // The destination may still contain last tick's output. Never blend from it.
+        internal void Apply(ref Vector3 stick, Vector3 command, float pilotWeight)
+        {
+            stick = pilotWeight <= 0f ? command : pilotWeight >= 1f ? Pilot : Vector3.Lerp(command, Pilot, pilotWeight);
+            applied = true;
+        }
+
+        internal void Restore(ref Vector3 stick)
+        {
+            if (!applied) return;
+            stick = Pilot;
+            applied = false;
         }
     }
 
@@ -122,19 +181,27 @@ namespace F22RealismMod
         private const float PilotOverrideCooldownSec = 4.0f;
 
         private bool initialized;
+        private int activationFrame;
+        private Transform localTf;
         private GcasMode gcasMode = GcasMode.Norm;
         private GcasState state = GcasState.Idle;
 
         private FlightInfo flightInfo;
         private Rigidbody rb;
-        private FlightAssist mainFlightAssist;
-        private FlightAssist[] allFlightAssists;
+        private readonly List<AssistBinding> bindings = new List<AssistBinding>();
+        private AssistBinding mainBinding;
+        private FlightAssist mainFlightAssist => mainBinding.Assist;
         private VTOLAutoPilot vtolAutoPilot;
         private GearAnimator gearAnimator;
         private FlightWarnings flightWarnings;
 
+        private PID scheduledPitchPid;
+        private bool originalIntegratorCurve;
+        private float originalOverGReduction;
+        private float originalKp, originalKi, originalKd, originalIMin, originalIMax;
+
         // Live control / state variables
-        private Vector3 lastPilotStick;
+        private Vector3 lastPilotStick => mainBinding.Input.Pilot;
         private Vector3 activeRecoveryCmd;
         private Vector3 prevHorizDir;
         private bool hasPrevHorizDir;
@@ -164,55 +231,53 @@ namespace F22RealismMod
 
         // MFD Options toggle label
         private Text mfdToggleLabelText;
+        private GameObject hudStatusRoot;
+        private GameObject mfdLabelRoot;
+        private MFDPage togglePage;
+        private MFDPage.MFDButtonInfo toggleButton;
+        private MFDPage.MFDButtonInfo previousButton;
 
         public bool IsOverridingControls
         {
             get { return initialized && (state == GcasState.Recovering || state == GcasState.BlendOut); }
         }
 
-        private void Start()
+        private void OnEnable()
         {
-            StartCoroutine(InitializeNextFrame());
+            if (AutoGcasRegistry.Unloaded)
+            {
+                enabled = false;
+                return;
+            }
+            AutoGcasRegistry.Track(this);
+            activationFrame = Time.frameCount;
         }
 
-        private IEnumerator InitializeNextFrame()
+        private void Initialize()
         {
-            // Wait one frame so SetupForFlight / SetupForFlightMP activates Local vs Remote cleanly
-            yield return null;
-
-            Transform localTf = transform.Find("Local");
-            if (localTf == null || !localTf.gameObject.activeInHierarchy)
-            {
-                // Remote multiplayer aircraft or configurator preview — do not run Auto-GCAS
-                Destroy(this);
-                yield break;
-            }
-
             flightInfo = GetComponent<FlightInfo>() ?? GetComponentInChildren<FlightInfo>(true);
             rb = GetComponent<Rigidbody>();
-            allFlightAssists = GetComponentsInChildren<FlightAssist>(true);
+            FlightAssist[] allFlightAssists = GetComponentsInChildren<FlightAssist>(true);
             vtolAutoPilot = GetComponent<VTOLAutoPilot>() ?? GetComponentInChildren<VTOLAutoPilot>(true);
             gearAnimator = GetComponentInChildren<GearAnimator>(true);
             flightWarnings = GetComponent<FlightWarnings>() ?? GetComponentInChildren<FlightWarnings>(true);
 
-            if (flightInfo == null || rb == null || allFlightAssists == null || allFlightAssists.Length == 0)
+            if (flightInfo == null || rb == null || allFlightAssists.Length == 0)
             {
                 Main.LogWarn("Auto-GCAS could not find required flight components on F-22A; disabling.");
-                Destroy(this);
-                yield break;
+                enabled = false;
+                return;
             }
 
-            // Pick main airframe FlightAssist (highest gLimit / pitchGLimiter == true)
-            mainFlightAssist = allFlightAssists[0];
             for (int i = 0; i < allFlightAssists.Length; i++)
             {
                 FlightAssist fa = allFlightAssists[i];
                 if (fa == null) continue;
-                AutoGcasRegistry.RegisterFlightAssist(fa, this);
-                if (fa.pitchGLimiter && fa.gameObject == gameObject)
-                {
-                    mainFlightAssist = fa;
-                }
+                var binding = new AssistBinding(this, fa);
+                bindings.Add(binding);
+                AutoGcasRegistry.Register(binding);
+                if (mainBinding == null || (fa.pitchGLimiter && fa.gameObject == gameObject))
+                    mainBinding = binding;
             }
 
             BuildHudSymbology(localTf);
@@ -222,36 +287,84 @@ namespace F22RealismMod
             Main.Log("F-22A Auto-GCAS initialized (mode=NORM default, NORM/LOW/OFF on MFD OPT->L5, turn-aware 5.2G terrain recovery, forward-stick override).");
         }
 
+        internal bool HasLocalControl()
+        {
+            if (!initialized) return false;
+            if (localTf != null && localTf.parent == transform && localTf.gameObject.activeInHierarchy &&
+                flightInfo != null && rb != null && mainFlightAssist != null)
+                return true;
+
+            // Harmony may run before Update sees an ownership change.
+            Deactivate();
+            return false;
+        }
+
+        private void OnDisable()
+        {
+            Deactivate();
+        }
+
         private void OnDestroy()
         {
-            StopPullUpWarning();
-            AutoGcasRegistry.UnregisterController(this);
+            AutoGcasRegistry.Forget(this);
         }
 
-        internal void OnFlightAssistInput(FlightAssist fa, ref Vector3 pitchYawRoll)
+        private void Deactivate()
         {
-            if (!initialized) return;
+            ReturnControl();
+            initialized = false;
+            activationFrame = Time.frameCount;
+            foreach (var binding in bindings) AutoGcasRegistry.Unregister(binding);
+            bindings.Clear();
+            RestoreFbwSettings();
+            mainBinding = null;
+            localTf = null;
+            flightInfo = null;
+            rb = null;
+            vtolAutoPilot = null;
+            gearAnimator = null;
+            flightWarnings = null;
+            overrideCooldownUntil = statusFlashUntil = nextPredictTime = 0f;
+            timeToAvailSec = 99f;
+            hasPrevHorizDir = false;
+            smoothedYawRateRadSec = 0f;
+            smoothedPlayerGs = 1f;
 
-            if (fa == mainFlightAssist)
-            {
-                lastPilotStick = pitchYawRoll;
-            }
-
-            if (state == GcasState.Recovering)
-            {
-                pitchYawRoll = activeRecoveryCmd;
-            }
-            else if (state == GcasState.BlendOut)
-            {
-                float t = Mathf.Clamp01((Time.time - blendStartTime) / BlendOutDurationSec);
-                pitchYawRoll = Vector3.Lerp(activeRecoveryCmd, pitchYawRoll, t);
-            }
+            RemoveDisplay(ref hudChevronRoot);
+            RemoveDisplay(ref hudStatusRoot);
+            RemoveDisplay(ref mfdLabelRoot);
+            leftChevronTf = rightChevronTf = null;
+            flyUpText = hudStatusText = mfdToggleLabelText = null;
+            RemoveMfdOptionsToggle();
         }
 
-        internal void UpdateFbwGainSchedule(FlightAssist fa)
+        private static void RemoveDisplay(ref GameObject root)
         {
-            if (!initialized || fa == null || fa != mainFlightAssist || flightInfo == null || fa.pitchPID == null)
-                return;
+            if (root != null)
+            {
+                root.SetActive(false);
+                Destroy(root);
+            }
+            root = null;
+        }
+
+        private void UpdateFbwGainSchedule(FlightAssist fa)
+        {
+            if (fa != mainFlightAssist) return;
+            if (scheduledPitchPid != fa.pitchPID)
+            {
+                RestoreFbwSettings();
+                if (fa.pitchPID == null) return;
+                scheduledPitchPid = fa.pitchPID;
+                originalIntegratorCurve = fa.usePitchIntegratorCurve;
+                originalOverGReduction = fa.overGReductionMult;
+                originalKp = scheduledPitchPid.kp;
+                originalKi = scheduledPitchPid.ki;
+                originalKd = scheduledPitchPid.kd;
+                originalIMin = scheduledPitchPid.iMin;
+                originalIMax = scheduledPitchPid.iMax;
+            }
+            if (scheduledPitchPid == null) return;
 
             // Real F-22A Digital FLCS dynamic-pressure (q) pitch gain scheduling:
             // Stock F-22A mod uses static kp=4.0, iMax=+-0.40, and an inverted pitchICurve that cranks
@@ -280,25 +393,59 @@ namespace F22RealismMod
             fa.overGReductionMult = Mathf.Lerp(2.4f, 1.5f, tMid);
         }
 
-        internal void ApplyToFlightAssistBeforeFixedUpdate(FlightAssist fa)
+        private void RestoreFbwSettings()
         {
-            if (!initialized || fa == null) return;
+            if (scheduledPitchPid == null) return;
+            if (mainFlightAssist != null)
+            {
+                mainFlightAssist.usePitchIntegratorCurve = originalIntegratorCurve;
+                mainFlightAssist.overGReductionMult = originalOverGReduction;
+            }
+            scheduledPitchPid.kp = originalKp;
+            scheduledPitchPid.ki = originalKi;
+            scheduledPitchPid.kd = originalKd;
+            scheduledPitchPid.iMin = originalIMin;
+            scheduledPitchPid.iMax = originalIMax;
+            scheduledPitchPid = null;
+        }
 
-            if (state == GcasState.Recovering)
+        internal void ApplyToFlightAssistBeforeFixedUpdate(AssistBinding binding)
+        {
+            UpdateFbwGainSchedule(binding.Assist);
+            if (!IsOverridingControls) return;
+            if (!IsArmed() || BlendFinished())
             {
-                AutoGcasRegistry.FlightAssistStickRef(fa) = activeRecoveryCmd;
+                ReturnControl();
+                return;
             }
-            else if (state == GcasState.BlendOut)
+
+            float pilotWeight = state == GcasState.BlendOut ? (Time.time - blendStartTime) / BlendOutDurationSec : 0f;
+            binding.Input.Apply(ref AutoGcasRegistry.FlightAssistStickRef(binding.Assist), activeRecoveryCmd, pilotWeight);
+        }
+
+        private bool BlendFinished()
+        {
+            return state == GcasState.BlendOut && Time.time - blendStartTime >= BlendOutDurationSec;
+        }
+
+        private void ReturnControl()
+        {
+            if (IsOverridingControls)
             {
-                float t = Mathf.Clamp01((Time.time - blendStartTime) / BlendOutDurationSec);
-                Vector3 current = AutoGcasRegistry.FlightAssistStickRef(fa);
-                AutoGcasRegistry.FlightAssistStickRef(fa) = Vector3.Lerp(activeRecoveryCmd, current, t);
+                foreach (var binding in bindings)
+                {
+                    if (binding.Assist != null)
+                        binding.Input.Restore(ref AutoGcasRegistry.FlightAssistStickRef(binding.Assist));
+                }
             }
+            state = GcasState.Idle;
+            overridePushTimer = 0f;
+            StopPullUpWarning();
         }
 
         private void FixedUpdate()
         {
-            if (!initialized || flightInfo == null || rb == null)
+            if (!HasLocalControl())
                 return;
 
             // Track smoothed flight-path turn rate and load factor for nuisance-free canyon maneuvering
@@ -327,25 +474,11 @@ namespace F22RealismMod
             }
 
             // Finish blend-out transition
-            if (state == GcasState.BlendOut)
-            {
-                if (Time.time - blendStartTime >= BlendOutDurationSec)
-                {
-                    state = GcasState.Idle;
-                }
-            }
+            if (BlendFinished()) ReturnControl();
 
-            // Safety inhibit checks (gear down, landed, low speed, disabled, or pilot override)
             if (!IsArmed())
             {
-                if (state == GcasState.Recovering)
-                {
-                    ReleaseRecovery(false);
-                }
-                else if (state == GcasState.Warning)
-                {
-                    state = GcasState.Idle;
-                }
+                if (state != GcasState.Idle) ReturnControl();
                 timeToAvailSec = 99f;
                 return;
             }
@@ -366,8 +499,20 @@ namespace F22RealismMod
 
         private void Update()
         {
-            if (!initialized) return;
-            UpdateHudDisplay();
+            if (!initialized)
+            {
+                // Wait one frame for setup without leaving a coroutine pending on disable.
+                if (Time.frameCount == activationFrame) return;
+                if (localTf == null) localTf = transform.Find("Local");
+                if (localTf == null)
+                {
+                    enabled = false;
+                    return;
+                }
+                if (!localTf.gameObject.activeInHierarchy) return;
+                Initialize();
+            }
+            if (HasLocalControl()) UpdateHudDisplay();
         }
 
         private void UpdateFlightKinematics(float dt)
@@ -450,7 +595,7 @@ namespace F22RealismMod
                     absRollErr < reqRoll &&
                     marginNow > reqMargin)
                 {
-                    ReleaseRecovery(true);
+                    BeginBlendOut();
                 }
                 return;
             }
@@ -802,26 +947,17 @@ namespace F22RealismMod
             }
         }
 
-        private void ReleaseRecovery(bool smoothBlend)
+        private void BeginBlendOut()
         {
             StopPullUpWarning();
-            if (smoothBlend)
-            {
-                state = GcasState.BlendOut;
-                blendStartTime = Time.time;
-            }
-            else
-            {
-                state = GcasState.Idle;
-            }
+            state = GcasState.BlendOut;
+            blendStartTime = Time.time;
             Main.Log("F-22A Auto-GCAS released control back to pilot.");
         }
 
         private void TriggerPilotOverride()
         {
-            StopPullUpWarning();
-            state = GcasState.Idle;
-            overridePushTimer = 0f;
+            ReturnControl();
             overrideCooldownUntil = Time.time + PilotOverrideCooldownSec;
             Main.Log("F-22A Auto-GCAS overridden by pilot forward stick input (" + PilotOverrideCooldownSec + "s inhibit).");
         }
@@ -842,9 +978,9 @@ namespace F22RealismMod
 
         private void StopPullUpWarning()
         {
-            if (!pullUpWarningActive || flightWarnings == null)
-                return;
+            if (!pullUpWarningActive) return;
             pullUpWarningActive = false;
+            if (flightWarnings == null) return;
             try
             {
                 flightWarnings.RemoveCommonWarning(FlightWarnings.CommonWarnings.PullUp);
@@ -856,6 +992,7 @@ namespace F22RealismMod
 
         public void ToggleAutoGcas()
         {
+            if (!HasLocalControl()) return;
             if (gcasMode == GcasMode.Norm)
             {
                 gcasMode = GcasMode.Low;
@@ -865,14 +1002,7 @@ namespace F22RealismMod
             else if (gcasMode == GcasMode.Low)
             {
                 gcasMode = GcasMode.Off;
-                if (state == GcasState.Recovering)
-                {
-                    ReleaseRecovery(false);
-                }
-                else
-                {
-                    state = GcasState.Idle;
-                }
+                ReturnControl();
             }
             else
             {
@@ -978,7 +1108,7 @@ namespace F22RealismMod
                 hudChevronRoot.SetActive(false);
 
                 // 2. Non-intrusive HUD status line (only shown for AGCAS OFF / OVRD / toggle confirm)
-                GameObject statusGo = new GameObject("AutoGcasStatusText");
+                GameObject statusGo = hudStatusRoot = new GameObject("AutoGcasStatusText");
                 RectTransform stRt = statusGo.AddComponent<RectTransform>();
                 stRt.SetParent(collHud, false);
                 stRt.anchoredPosition = new Vector2(0f, -186f);
@@ -1117,6 +1247,37 @@ namespace F22RealismMod
             }
         }
 
+        private void RemoveMfdOptionsToggle()
+        {
+            if (toggleButton == null) return;
+            toggleButton.OnPress.RemoveListener(ToggleAutoGcas);
+            var page = togglePage;
+            var oldButton = previousButton;
+            var buttons = page != null ? page.buttons : null;
+            int index = buttons != null ? Array.IndexOf(buttons, toggleButton) : -1;
+            togglePage = null;
+            toggleButton = previousButton = null;
+            if (index < 0) return; // Another owner has already replaced our entry.
+
+            if (oldButton != null)
+            {
+                buttons[index] = oldButton;
+            }
+            else
+            {
+                var remaining = new MFDPage.MFDButtonInfo[buttons.Length - 1];
+                Array.Copy(buttons, remaining, index);
+                Array.Copy(buttons, index + 1, remaining, index, remaining.Length - index);
+                page.buttons = remaining;
+            }
+
+            if (!page.isOpen || page.mfd == null || page.mfd.activePage != page) return;
+            if (oldButton != null)
+                page.SetPageButton(oldButton);
+            else
+                page.mfd.SetButton(MFD.MFDButtons.L5, string.Empty, string.Empty, null, null, null);
+        }
+
         private void InstallMfdOptionsToggle(Transform localTf)
         {
             try
@@ -1137,7 +1298,7 @@ namespace F22RealismMod
                 Transform altWarnLbl = optionsPage.transform.Find("AltWarnOptionsLabel");
                 if (altWarnLbl != null && optionsPage.transform.Find("AgcasOptionsLabel") == null)
                 {
-                    GameObject clone = Instantiate(altWarnLbl.gameObject, optionsPage.transform);
+                    GameObject clone = mfdLabelRoot = Instantiate(altWarnLbl.gameObject, optionsPage.transform);
                     clone.name = "AgcasOptionsLabel";
 
                     // Strip localization components so our dynamic ON/OFF label isn't overwritten
@@ -1173,6 +1334,8 @@ namespace F22RealismMod
                 agcasBtn.OnPress = new UnityEvent();
                 agcasBtn.OnHold = new UnityEvent();
                 agcasBtn.OnRelease = new UnityEvent();
+                togglePage = optionsPage;
+                toggleButton = agcasBtn;
                 agcasBtn.OnPress.AddListener(ToggleAutoGcas);
 
                 MFDPage.MFDButtonInfo[] existing = optionsPage.buttons ?? new MFDPage.MFDButtonInfo[0];
@@ -1188,6 +1351,7 @@ namespace F22RealismMod
 
                 if (replaceIdx >= 0)
                 {
+                    previousButton = existing[replaceIdx];
                     existing[replaceIdx] = agcasBtn;
                 }
                 else
@@ -1213,13 +1377,11 @@ namespace F22RealismMod
     [HarmonyPatch(typeof(FlightAssist), "SetPitchYawRoll")]
     internal static class FlightAssist_SetPitchYawRoll_AutoGcas_Patch
     {
-        private static void Prefix(FlightAssist __instance, ref Vector3 pitchYawRoll)
+        private static void Prefix(FlightAssist __instance, Vector3 pitchYawRoll)
         {
-            AutoGcasController ctrl;
-            if (AutoGcasRegistry.TryGetController(__instance, out ctrl))
-            {
-                ctrl.OnFlightAssistInput(__instance, ref pitchYawRoll);
-            }
+            AssistBinding binding;
+            if (AutoGcasRegistry.TryGetBinding(__instance, out binding))
+                binding.Input.Pilot = pitchYawRoll;
         }
     }
 
@@ -1228,15 +1390,9 @@ namespace F22RealismMod
     {
         private static void Prefix(FlightAssist __instance)
         {
-            AutoGcasController ctrl;
-            if (AutoGcasRegistry.TryGetController(__instance, out ctrl))
-            {
-                ctrl.UpdateFbwGainSchedule(__instance);
-                if (ctrl.IsOverridingControls)
-                {
-                    ctrl.ApplyToFlightAssistBeforeFixedUpdate(__instance);
-                }
-            }
+            AssistBinding binding;
+            if (AutoGcasRegistry.TryGetBinding(__instance, out binding))
+                binding.Controller.ApplyToFlightAssistBeforeFixedUpdate(binding);
         }
     }
 }

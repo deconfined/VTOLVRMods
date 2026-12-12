@@ -48,80 +48,93 @@ namespace F22RealismMod
 
         private static readonly Vector3 DropTankOffsetDelta = new Vector3(0f, -0.003f, -1.733f);
 
-        private static bool prefabUpgraded;
-        private static GameObject prefabContainer;
-        private static readonly List<string> RegisteredResourcePaths = new List<string>();
-        private static readonly List<GameObject> AddedEquipClones = new List<GameObject>();
-        private static readonly List<GameObject> AdjustedDropTankPrefabs = new List<GameObject>();
-        private static readonly HashSet<int> AdjustedDropTankIds = new HashSet<int>();
+        private static readonly System.Reflection.MethodInfo CreateEquipDictionary =
+            AccessTools.Method(typeof(PlayerVehicle), "CreateEquipDictionary");
+        private static readonly System.Reflection.FieldInfo LocalOverrides =
+            AccessTools.Field(typeof(VTResources), "overriddenResources");
+        private static readonly System.Reflection.FieldInfo NetworkOverrides =
+            AccessTools.Field(typeof(VTNetworkManager), "overriddenResources");
+
+        private sealed class Upgrade
+        {
+            internal readonly PlayerVehicle Vehicle;
+            internal readonly GameObject Prefab;
+            internal readonly List<GameObject> Equipment;
+            internal readonly ExternalVehicleInfo External;
+            internal readonly List<GameObject> ExternalEquipment;
+            internal readonly List<GameObject> Clones = new List<GameObject>();
+            internal readonly Stack<Action> Undo = new Stack<Action>();
+            internal GameObject Container;
+
+            internal Upgrade(PlayerVehicle vehicle)
+            {
+                Vehicle = vehicle;
+                Prefab = vehicle.vehiclePrefab;
+                Equipment = vehicle.allEquipPrefabs;
+                External = Prefab.GetComponent<ExternalVehicleInfo>();
+                ExternalEquipment = External != null ? External.allEquipPrefabs : null;
+            }
+
+            internal void Restore()
+            {
+                Rollback(Undo);
+                foreach (GameObject clone in Clones)
+                {
+                    Equipment.Remove(clone);
+                    if (ExternalEquipment != null && ExternalEquipment != Equipment)
+                        ExternalEquipment.Remove(clone);
+                    // SetupExternalVehicle can replace a list with a copy containing our clones.
+                    if (Vehicle != null && Vehicle.allEquipPrefabs != null && Vehicle.allEquipPrefabs != Equipment)
+                        Vehicle.allEquipPrefabs.Remove(clone);
+                    if (External != null && External.allEquipPrefabs != null && External.allEquipPrefabs != ExternalEquipment)
+                        External.allEquipPrefabs.Remove(clone);
+                }
+
+                if (Clones.Count != 0 && Vehicle != null && Vehicle.allEquipPrefabs != null)
+                    RestoreSafely(() => CreateEquipDictionary.Invoke(Vehicle, null));
+                if (Container != null)
+                    UnityEngine.Object.Destroy(Container);
+            }
+        }
+
+        private static Upgrade current;
+        private static bool upgrading;
+
+        internal static void RestoreSafely(Action restore)
+        {
+            try { restore(); }
+            catch (Exception ex) { Main.LogError("Error restoring F-22A upgrade: " + ex); }
+        }
+
+        internal static void Rollback(Stack<Action> undo)
+        {
+            while (undo.Count != 0)
+                RestoreSafely(undo.Pop());
+        }
 
         public static void Cleanup()
         {
-            for (int i = 0; i < RegisteredResourcePaths.Count; i++)
+            bool wasUpgrading = upgrading;
+            upgrading = true;
+            Upgrade previous = current;
+            current = null;
+            try
             {
-                string path = RegisteredResourcePaths[i];
-                try
-                {
-                    VTResources.ResetOverriddenResource(path);
-                }
-                catch
-                {
-                }
-                try
-                {
-                    VTNetworkManager.UnregisterOverrideResource(path);
-                }
-                catch
-                {
-                }
+                RestoreSafely(F22HardpointState.RestoreAll);
+                if (previous != null)
+                    previous.Restore();
             }
-            RegisteredResourcePaths.Clear();
-
-            // Remove our added clones from PlayerVehicle & ExternalVehicleInfo before destroying prefabContainer
-            PlayerVehicle f22 = TryGetF22Vehicle();
-            if (f22 != null && AddedEquipClones.Count > 0)
+            finally
             {
-                ExternalVehicleInfo extInfo = f22.vehiclePrefab != null
-                    ? f22.vehiclePrefab.GetComponent<ExternalVehicleInfo>()
-                    : null;
-
-                for (int i = 0; i < AddedEquipClones.Count; i++)
-                {
-                    GameObject clone = AddedEquipClones[i];
-                    if (clone == null) continue;
-                    if (f22.allEquipPrefabs != null) f22.allEquipPrefabs.Remove(clone);
-                    if (extInfo != null && extInfo.allEquipPrefabs != null) extInfo.allEquipPrefabs.Remove(clone);
-                }
-
-                var createDict = AccessTools.Method(typeof(PlayerVehicle), "CreateEquipDictionary");
-                if (createDict != null)
-                {
-                    try { createDict.Invoke(f22, null); } catch { }
-                }
+                upgrading = wasUpgrading;
             }
-            AddedEquipClones.Clear();
+        }
 
-            // Undo drop-tank child offset so re-enabling the mod in the same session never double-shifts
-            for (int i = 0; i < AdjustedDropTankPrefabs.Count; i++)
-            {
-                GameObject tank = AdjustedDropTankPrefabs[i];
-                if (tank == null) continue;
-                Transform tf = tank.transform;
-                for (int c = 0; c < tf.childCount; c++)
-                {
-                    tf.GetChild(c).localPosition -= DropTankOffsetDelta;
-                }
-            }
-            AdjustedDropTankPrefabs.Clear();
-            AdjustedDropTankIds.Clear();
-
-            if (prefabContainer != null)
-            {
-                UnityEngine.Object.Destroy(prefabContainer);
-                prefabContainer = null;
-            }
-
-            prefabUpgraded = false;
+        private static void ReleaseOwner()
+        {
+            RestoreSafely(F22EnginePatch.Cleanup);
+            RestoreSafely(StealthRealismPatch.Cleanup);
+            Cleanup();
         }
 
         private static PlayerVehicle FindPlayerVehicleQuiet(string vehicleName)
@@ -235,37 +248,60 @@ namespace F22RealismMod
 
         public static bool EnsureF22Upgraded(PlayerVehicle f22Override = null)
         {
-            if (prefabUpgraded)
+            // Looking up resources can itself run SetupExternalVehicle.
+            if (upgrading) return false;
+            upgrading = true;
+            try
+            {
+                PlayerVehicle f22 = f22Override != null ? f22Override : TryGetF22Vehicle();
+                if (f22 == null) return false;
+
+                if (current != null)
+                {
+                    if (current.Vehicle == f22 && current.Prefab != null && current.Prefab == f22.vehiclePrefab &&
+                        current.Equipment == f22.allEquipPrefabs && current.Equipment.Count != 0)
+                        return true;
+
+                    ReleaseOwner();
+                }
+
+                if (f22.vehiclePrefab == null || f22.allEquipPrefabs == null || f22.allEquipPrefabs.Count == 0)
+                    return false;
+
+                PlayerVehicle fa26 = FindPlayerVehicleQuiet("F/A-26B");
+                if (fa26 == null || fa26.allEquipPrefabs == null || fa26.allEquipPrefabs.Count == 0)
+                {
+                    Main.LogWarn("F/A-26B PlayerVehicle not yet loaded; deferring F-22A external hardpoints upgrade.");
+                    return false;
+                }
+
+                if (CreateEquipDictionary == null || LocalOverrides == null || NetworkOverrides == null)
+                    throw new MissingMemberException("F-22A equip dictionary or resource registry is unavailable.");
+
+                current = new Upgrade(f22);
+                try
+                {
+                    F22EnginePatch.EnsureApplied(f22);
+                    UpgradeF22PrefabHierarchy(current.Prefab);
+                    UpgradeConfiguratorPrefab(f22.loadoutConfiguratorPrefab, false);
+                    UpgradeConfiguratorPrefab(f22.uiOnlyConfiguratorPrefab, true);
+                    RegisterExternalStores(f22, fa26);
+                    CreateEquipDictionary.Invoke(f22, null);
+                }
+                catch
+                {
+                    ReleaseOwner();
+                    throw;
+                }
+
+                Main.Log("F-22A external wing hardpoints (HP7-HP10), stealth pylons, sleek SMS UI, and " +
+                         f22.allEquipPrefabs.Count + " total equips ready.");
                 return true;
-
-            PlayerVehicle f22 = f22Override ?? TryGetF22Vehicle();
-            if (f22 == null || f22.vehiclePrefab == null)
-                return false;
-
-            F22EnginePatch.EnsureApplied(f22);
-
-            PlayerVehicle fa26 = FindPlayerVehicleQuiet("F/A-26B");
-            if (fa26 == null || fa26.allEquipPrefabs == null || fa26.allEquipPrefabs.Count == 0)
-            {
-                Main.LogWarn("F/A-26B PlayerVehicle not yet loaded; deferring F-22A external hardpoints upgrade.");
-                return false;
             }
-
-            UpgradeF22PrefabHierarchy(f22.vehiclePrefab);
-            UpgradeConfiguratorPrefab(f22.loadoutConfiguratorPrefab, false);
-            UpgradeConfiguratorPrefab(f22.uiOnlyConfiguratorPrefab, true);
-            RegisterExternalStores(f22, fa26);
-
-            var createDict = AccessTools.Method(typeof(PlayerVehicle), "CreateEquipDictionary");
-            if (createDict != null)
+            finally
             {
-                createDict.Invoke(f22, null);
+                upgrading = false;
             }
-
-            prefabUpgraded = true;
-            Main.Log("F-22A external wing hardpoints (HP7-HP10), stealth pylons, sleek SMS UI, and " +
-                     f22.allEquipPrefabs.Count + " total equips ready.");
-            return true;
         }
 
         public static void ApplyToSpawnedF22(GameObject f22Root)
@@ -283,6 +319,7 @@ namespace F22RealismMod
         {
             if (f22Prefab == null) return;
 
+            F22HardpointState state = F22HardpointState.For(f22Prefab);
             AlignWingHardpoints(f22Prefab);
             StealthRealismPatch.ApplyToF22Prefab(f22Prefab);
 
@@ -291,7 +328,10 @@ namespace F22RealismMod
             for (int i = 0; i < rwrs.Length; i++)
             {
                 if (rwrs[i] != null && rwrs[i].rwrPrecision > TsdPrecisionTargeting.Alr94PrecisionDeg)
+                {
+                    state.RememberPrecision(rwrs[i]);
                     rwrs[i].rwrPrecision = TsdPrecisionTargeting.Alr94PrecisionDeg;
+                }
             }
 
             // Keep unconverted F/A-26B HP 7..10 cards inactive on prefab (replaced on spawned instance
@@ -302,12 +342,12 @@ namespace F22RealismMod
                 for (int idx = 7; idx <= 10; idx++)
                 {
                     if (wmui.hardpointInfos[idx] != null)
-                        wmui.hardpointInfos[idx].gameObject.SetActive(false);
+                        state.Hide(wmui.hardpointInfos[idx].gameObject);
                 }
 
                 if (wmui.hardpointInfos[1] != null)
                 {
-                    NudgeSmsChaffFlareBoxes(wmui.hardpointInfos[1].transform.parent);
+                    NudgeSmsChaffFlareBoxes(state, wmui.hardpointInfos[1].transform.parent);
                 }
             }
         }
@@ -325,47 +365,30 @@ namespace F22RealismMod
             if (wingLeft == null || wingRight == null)
                 return;
 
-            Transform hp9 = wm.hardpointTransforms[9];
-            Transform hp10 = wm.hardpointTransforms[10];
-            if (hp9 != null)
-            {
-                if (hp9.parent != wingLeft) hp9.SetParent(wingLeft, false);
-                hp9.localPosition = Hp9LeftInboardPos;
-                hp9.localRotation = Quaternion.identity;
-                hp9.localScale = WingHpScale;
-            }
-            if (hp10 != null)
-            {
-                if (hp10.parent != wingRight) hp10.SetParent(wingRight, false);
-                hp10.localPosition = Hp10RightInboardPos;
-                hp10.localRotation = Quaternion.identity;
-                hp10.localScale = WingHpScale;
-            }
-
-            Transform hp7 = wm.hardpointTransforms[7];
-            Transform hp8 = wm.hardpointTransforms[8];
-            if (hp7 != null)
-            {
-                if (hp7.parent != wingLeft) hp7.SetParent(wingLeft, false);
-                hp7.localPosition = Hp7LeftOutboardPos;
-                hp7.localRotation = Quaternion.identity;
-                hp7.localScale = WingHpScale;
-            }
-            if (hp8 != null)
-            {
-                if (hp8.parent != wingRight) hp8.SetParent(wingRight, false);
-                hp8.localPosition = Hp8RightOutboardPos;
-                hp8.localRotation = Quaternion.identity;
-                hp8.localScale = WingHpScale;
-            }
+            F22HardpointState state = F22HardpointState.For(f22Root);
+            Align(state, wm.hardpointTransforms[9], wingLeft, Hp9LeftInboardPos);
+            Align(state, wm.hardpointTransforms[10], wingRight, Hp10RightInboardPos);
+            Align(state, wm.hardpointTransforms[7], wingLeft, Hp7LeftOutboardPos);
+            Align(state, wm.hardpointTransforms[8], wingRight, Hp8RightOutboardPos);
 
             if (wm.symmetryIndices != null && wm.symmetryIndices.Length >= 11)
             {
+                state.RememberSymmetry(wm);
                 wm.symmetryIndices[7] = 8;
                 wm.symmetryIndices[8] = 7;
                 wm.symmetryIndices[9] = 10;
                 wm.symmetryIndices[10] = 9;
             }
+        }
+
+        private static void Align(F22HardpointState state, Transform hp, Transform wing, Vector3 position)
+        {
+            if (hp == null) return;
+            state.RememberTransform(hp);
+            if (hp.parent != wing) hp.SetParent(wing, false);
+            hp.localPosition = position;
+            hp.localRotation = Quaternion.identity;
+            hp.localScale = WingHpScale;
         }
 
         public static void EnsureOutboardPylonsOnInstance(ExternalOptionalHardpoints extOpt)
@@ -383,13 +406,23 @@ namespace F22RealismMod
             if (wingLeft == null || wingRight == null)
                 return;
 
+            F22HardpointState state = F22HardpointState.For(f22Root);
             if (extOpt.hardpoints == null)
-                extOpt.hardpoints = new List<ExternalOptionalHardpoints.Hardpoint>();
+            {
+                var entries = new List<ExternalOptionalHardpoints.Hardpoint>();
+                state.Undo.Push(() =>
+                {
+                    if (extOpt != null && extOpt.hardpoints == entries && entries.Count == 0)
+                        extOpt.hardpoints = null;
+                });
+                extOpt.hardpoints = entries;
+            }
 
             Transform inboardPylonLeft = wingLeft.Find("ExternalPylonsLeft");
             if (inboardPylonLeft != null && wingLeft.Find("ExternalPylonsLeftOutboard") == null)
             {
                 GameObject outLeft = UnityEngine.Object.Instantiate(inboardPylonLeft.gameObject, wingLeft, false);
+                state.Own(outLeft);
                 outLeft.name = "ExternalPylonsLeftOutboard";
                 outLeft.transform.localPosition = OutboardPylonLeftPos;
                 outLeft.transform.localRotation = Quaternion.identity;
@@ -410,7 +443,7 @@ namespace F22RealismMod
 
                 if (!HasExternalPylonEntry(extOpt, 7))
                 {
-                    extOpt.hardpoints.Add(new ExternalOptionalHardpoints.Hardpoint
+                    state.AddPylon(extOpt.hardpoints, new ExternalOptionalHardpoints.Hardpoint
                     {
                         hpIdx = 7,
                         pylonModel = outLeftMesh,
@@ -424,6 +457,7 @@ namespace F22RealismMod
             if (inboardPylonRight != null && wingRight.Find("ExternalPylonsRightOutboard") == null)
             {
                 GameObject outRight = UnityEngine.Object.Instantiate(inboardPylonRight.gameObject, wingRight, false);
+                state.Own(outRight);
                 outRight.name = "ExternalPylonsRightOutboard";
                 outRight.transform.localPosition = OutboardPylonRightPos;
                 outRight.transform.localRotation = Quaternion.identity;
@@ -444,7 +478,7 @@ namespace F22RealismMod
 
                 if (!HasExternalPylonEntry(extOpt, 8))
                 {
-                    extOpt.hardpoints.Add(new ExternalOptionalHardpoints.Hardpoint
+                    state.AddPylon(extOpt.hardpoints, new ExternalOptionalHardpoints.Hardpoint
                     {
                         hpIdx = 8,
                         pylonModel = outRightMesh,
@@ -521,23 +555,24 @@ namespace F22RealismMod
             HPConfiguratorNode n9 = lc.hpNodes[9];
             HPConfiguratorNode n10 = lc.hpNodes[10];
 
-            PositionConfiguratorNode(n8, pos8, cardScale);
-            PositionConfiguratorNode(n10, pos10, cardScale);
-            PositionConfiguratorNode(n9, pos9, cardScale);
-            PositionConfiguratorNode(n7, pos7, cardScale);
+            F22HardpointState state = F22HardpointState.For(lc.gameObject);
+            PositionConfiguratorNode(state, n8, pos8, cardScale);
+            PositionConfiguratorNode(state, n10, pos10, cardScale);
+            PositionConfiguratorNode(state, n9, pos9, cardScale);
+            PositionConfiguratorNode(state, n7, pos7, cardScale);
 
             GameObject lineTemplate = FindChildGameObject(n7, "line") ?? FindChildGameObject(n8, "line");
             GameObject labelTemplate = FindChildGameObject(n9, "extText") ?? FindChildGameObject(n10, "extText");
 
-            ConfigureConfiguratorCardLine(n8, pos8, WingBumpRightOutboard, lineTemplate, allowInstantiate);
-            ConfigureConfiguratorCardLine(n10, pos10, WingBumpRightInboard, lineTemplate, allowInstantiate);
-            ConfigureConfiguratorCardLine(n9, pos9, WingBumpLeftInboard, lineTemplate, allowInstantiate);
-            ConfigureConfiguratorCardLine(n7, pos7, WingBumpLeftOutboard, lineTemplate, allowInstantiate);
+            ConfigureConfiguratorCardLine(state, n8, pos8, WingBumpRightOutboard, lineTemplate, allowInstantiate);
+            ConfigureConfiguratorCardLine(state, n10, pos10, WingBumpRightInboard, lineTemplate, allowInstantiate);
+            ConfigureConfiguratorCardLine(state, n9, pos9, WingBumpLeftInboard, lineTemplate, allowInstantiate);
+            ConfigureConfiguratorCardLine(state, n7, pos7, WingBumpLeftOutboard, lineTemplate, allowInstantiate);
 
-            ConfigureConfiguratorCardLabel(n8, "OUTBOARD R", labelTemplate, allowInstantiate);
-            ConfigureConfiguratorCardLabel(n10, "INBOARD R", labelTemplate, allowInstantiate);
-            ConfigureConfiguratorCardLabel(n9, "INBOARD L", labelTemplate, allowInstantiate);
-            ConfigureConfiguratorCardLabel(n7, "OUTBOARD L", labelTemplate, allowInstantiate);
+            ConfigureConfiguratorCardLabel(state, n8, "OUTBOARD R", labelTemplate, allowInstantiate);
+            ConfigureConfiguratorCardLabel(state, n10, "INBOARD R", labelTemplate, allowInstantiate);
+            ConfigureConfiguratorCardLabel(state, n9, "INBOARD L", labelTemplate, allowInstantiate);
+            ConfigureConfiguratorCardLabel(state, n7, "OUTBOARD L", labelTemplate, allowInstantiate);
         }
 
         private static GameObject FindChildGameObject(HPConfiguratorNode node, string childName)
@@ -547,9 +582,10 @@ namespace F22RealismMod
             return tf != null ? tf.gameObject : null;
         }
 
-        private static void PositionConfiguratorNode(HPConfiguratorNode node, Vector2 anchoredPos, Vector3 scale)
+        private static void PositionConfiguratorNode(F22HardpointState state, HPConfiguratorNode node, Vector2 anchoredPos, Vector3 scale)
         {
             if (node == null) return;
+            state.RememberCard(node.gameObject);
             node.gameObject.SetActive(true);
             RectTransform rt = node.GetComponent<RectTransform>();
             if (rt != null)
@@ -560,6 +596,7 @@ namespace F22RealismMod
         }
 
         private static void ConfigureConfiguratorCardLine(
+            F22HardpointState state,
             HPConfiguratorNode node,
             Vector2 cardPos,
             Vector2 targetVtPos,
@@ -572,6 +609,7 @@ namespace F22RealismMod
             if (lineTf == null && allowInstantiate && lineTemplate != null)
             {
                 GameObject cloned = UnityEngine.Object.Instantiate(lineTemplate, node.transform, false);
+                state.Own(cloned);
                 cloned.name = "line";
                 lineTf = cloned.transform;
             }
@@ -611,6 +649,7 @@ namespace F22RealismMod
         }
 
         private static void ConfigureConfiguratorCardLabel(
+            F22HardpointState state,
             HPConfiguratorNode node,
             string headerText,
             GameObject labelTemplate,
@@ -622,6 +661,7 @@ namespace F22RealismMod
             if (lblTf == null && allowInstantiate && labelTemplate != null)
             {
                 GameObject cloned = UnityEngine.Object.Instantiate(labelTemplate, node.transform, false);
+                state.Own(cloned);
                 cloned.name = "extText";
                 lblTf = cloned.transform;
             }
@@ -629,8 +669,8 @@ namespace F22RealismMod
             if (lblTf == null)
                 return;
 
+            state.DisableLocalization(lblTf.gameObject);
             lblTf.gameObject.SetActive(true);
-            DisableLocalizationComponents(lblTf.gameObject);
 
             RectTransform lblRt = lblTf.GetComponent<RectTransform>();
             if (lblRt != null)
@@ -647,25 +687,11 @@ namespace F22RealismMod
             }
         }
 
-        private static void DisableLocalizationComponents(GameObject go)
-        {
-            if (go == null) return;
-            MonoBehaviour[] behaviours = go.GetComponents<MonoBehaviour>();
-            for (int i = 0; i < behaviours.Length; i++)
-            {
-                if (behaviours[i] != null &&
-                    behaviours[i].GetType().Name.IndexOf("Localization", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    behaviours[i].enabled = false;
-                }
-            }
-        }
-
         // =====================================================================
         // Cockpit MFDSMSPage Sleek Wing Hardpoint Rebuild & Bezel Buttons
         // =====================================================================
 
-        private static void NudgeSmsChaffFlareBoxes(Transform smsRoot)
+        private static void NudgeSmsChaffFlareBoxes(F22HardpointState state, Transform smsRoot)
         {
             if (smsRoot == null) return;
             Transform raptorIcon = smsRoot.Find("RaptorIcon");
@@ -677,6 +703,7 @@ namespace F22RealismMod
                 RectTransform crt = chaff.GetComponent<RectTransform>();
                 if (crt != null)
                 {
+                    state.RememberBox(crt);
                     crt.anchoredPosition = new Vector2(-11.5f, crt.anchoredPosition.y);
                 }
             }
@@ -687,6 +714,7 @@ namespace F22RealismMod
                 RectTransform frt = flare.GetComponent<RectTransform>();
                 if (frt != null)
                 {
+                    state.RememberBox(frt);
                     frt.anchoredPosition = new Vector2(11.5f, frt.anchoredPosition.y);
                 }
             }
@@ -713,29 +741,32 @@ namespace F22RealismMod
             if (smsParent == null)
                 return;
 
-            NudgeSmsChaffFlareBoxes(smsParent);
+            F22HardpointState state = F22HardpointState.For(root);
+            NudgeSmsChaffFlareBoxes(state, smsParent);
 
             for (int idx = 7; idx <= 10; idx++)
             {
                 if (wmui.hardpointInfos[idx] != null)
-                {
-                    wmui.hardpointInfos[idx].gameObject.SetActive(false);
-                }
+                    state.Hide(wmui.hardpointInfos[idx].gameObject);
             }
 
-            wmui.hardpointInfos[9] = CloneSleekSmsEntry(leftTpl, smsParent, "HP 9 (F22Sleek)", SmsHp9Pos);
-            wmui.hardpointInfos[7] = CloneSleekSmsEntry(leftTpl, smsParent, "HP 7 (F22Sleek)", SmsHp7Pos);
-            wmui.hardpointInfos[10] = CloneSleekSmsEntry(rightTpl, smsParent, "HP 10 (F22Sleek)", SmsHp10Pos);
-            wmui.hardpointInfos[8] = CloneSleekSmsEntry(rightTpl, smsParent, "HP 8 (F22Sleek)", SmsHp8Pos);
+            CloneSleekSmsEntry(state, wmui.hardpointInfos, 9, leftTpl, smsParent, "HP 9 (F22Sleek)", SmsHp9Pos);
+            CloneSleekSmsEntry(state, wmui.hardpointInfos, 7, leftTpl, smsParent, "HP 7 (F22Sleek)", SmsHp7Pos);
+            CloneSleekSmsEntry(state, wmui.hardpointInfos, 10, rightTpl, smsParent, "HP 10 (F22Sleek)", SmsHp10Pos);
+            CloneSleekSmsEntry(state, wmui.hardpointInfos, 8, rightTpl, smsParent, "HP 8 (F22Sleek)", SmsHp8Pos);
         }
 
-        private static MFDHardpointInfo CloneSleekSmsEntry(
+        private static void CloneSleekSmsEntry(
+            F22HardpointState state,
+            List<MFDHardpointInfo> entries,
+            int index,
             MFDHardpointInfo template,
             Transform smsParent,
             string cloneName,
             Vector2 anchoredPos)
         {
             GameObject go = UnityEngine.Object.Instantiate(template.gameObject, smsParent, false);
+            state.Own(go);
             go.name = cloneName;
             go.SetActive(true);
 
@@ -752,7 +783,13 @@ namespace F22RealismMod
             {
                 info.equip = null;
             }
-            return info;
+            MFDHardpointInfo original = entries[index];
+            state.Undo.Push(() =>
+            {
+                if (entries.Count > index && ReferenceEquals(entries[index], info))
+                    entries[index] = original;
+            });
+            entries[index] = info;
         }
 
         private static void WireCockpitSmsWingHardpoints(GameObject f22Root)
@@ -784,7 +821,7 @@ namespace F22RealismMod
             int hpIdx,
             string tooltip)
         {
-            MFDPage.MFDButtonInfo[] existing = smsPage.buttons ?? new MFDPage.MFDButtonInfo[0];
+            MFDPage.MFDButtonInfo[] existing = smsPage.buttons ?? Array.Empty<MFDPage.MFDButtonInfo>();
             for (int i = 0; i < existing.Length; i++)
             {
                 if (existing[i] != null && existing[i].button == button)
@@ -801,43 +838,38 @@ namespace F22RealismMod
                 OnHold = new UnityEvent(),
                 OnRelease = new UnityEvent()
             };
-            btn.OnPress.AddListener(() => wmui.MFDHardpointButton(capturedIdx));
-
-            var updated = new MFDPage.MFDButtonInfo[existing.Length + 1];
-            Array.Copy(existing, updated, existing.Length);
-            updated[existing.Length] = btn;
-            smsPage.buttons = updated;
-
-            if (smsPage.isOpen && smsPage.mfd != null)
+            F22HardpointState state = F22HardpointState.For(wmui.transform.root.gameObject);
+            UnityAction listener = () => wmui.MFDHardpointButton(capturedIdx);
+            btn.OnPress.AddListener(listener);
+            var binding = new F22PageButton(smsPage, btn);
+            state.Undo.Push(() =>
             {
-                smsPage.SetPageButton(btn);
-            }
+                btn.OnPress.RemoveListener(listener);
+                binding.Restore();
+            });
+            binding.Refresh();
         }
 
         // =====================================================================
         // External Non-Optical Stores Registration (HP 7..10)
         // =====================================================================
 
-        private static void EnsureContainer()
-        {
-            if (prefabContainer != null) return;
-            prefabContainer = new GameObject("F22RealismMod_EquipPrefabs");
-            prefabContainer.SetActive(false);
-            UnityEngine.Object.DontDestroyOnLoad(prefabContainer);
-        }
-
         private static void RegisterExternalStores(PlayerVehicle f22, PlayerVehicle fa26)
         {
-            EnsureContainer();
+            current.Container = new GameObject("F22RealismMod_EquipPrefabs");
+            current.Container.SetActive(false);
+            UnityEngine.Object.DontDestroyOnLoad(current.Container);
 
-            WeaponManager f22Wm = f22.vehiclePrefab.GetComponent<WeaponManager>();
-            ExternalVehicleInfo extInfo = f22.vehiclePrefab.GetComponent<ExternalVehicleInfo>();
+            WeaponManager f22Wm = current.Prefab.GetComponent<WeaponManager>();
+            ExternalVehicleInfo extInfo = current.External;
             string resBase = (f22Wm != null && !string.IsNullOrEmpty(f22Wm.resourcePath))
                 ? f22Wm.resourcePath
                 : f22.equipsResourcePath;
 
-            AdjustF22DropTank(f22.GetEquipPrefab("f22_droptank_left"), "7,9");
-            AdjustF22DropTank(f22.GetEquipPrefab("f22_droptank_right"), "8,10");
+            GameObject leftTank = f22.GetEquipPrefab("f22_droptank_left");
+            GameObject rightTank = f22.GetEquipPrefab("f22_droptank_right");
+            AdjustF22DropTank(leftTank, "7,9", true);
+            AdjustF22DropTank(rightTank, "8,10", rightTank != leftTank);
 
             HPEquipMissileLauncher f22Aim260 = GetLauncherPrefab(f22, "f22_aim260x1");
             HPEquipMissileLauncher f22Aim120d = GetLauncherPrefab(f22, "f22_aim120x1");
@@ -915,7 +947,7 @@ namespace F22RealismMod
             // External Standoff Cruise & Anti-Ship Missiles (GPS / Active Radar terminal)
             added += CloneAndRegisterStore(f22, extInfo, resBase, fa26, "fa26_agm161", "f22_ext_agm161",
                 AllWingHardpoints, null, null, null, null, null, null, Vector3.zero);
-            Transform agm161Tf = prefabContainer != null ? prefabContainer.transform.Find("f22_ext_agm161") : null;
+            Transform agm161Tf = current.Container.transform.Find("f22_ext_agm161");
             if (agm161Tf != null)
             {
                 TrimAgm161PylonAdapter(agm161Tf.gameObject);
@@ -952,25 +984,33 @@ namespace F22RealismMod
             Main.Log("Registered " + added + " external non-optical wing stores for F-22A (HP7-HP10).");
         }
 
-        private static void AdjustF22DropTank(GameObject tankPrefab, string allowedHps)
+        private static void AdjustF22DropTank(GameObject tankPrefab, string allowedHps, bool shiftChildren)
         {
             if (tankPrefab == null) return;
 
             HPEquippable eq = tankPrefab.GetComponent<HPEquippable>();
             if (eq != null)
             {
+                string original = eq.allowedHardpoints;
+                current.Undo.Push(() =>
+                {
+                    if (eq != null && eq.allowedHardpoints == allowedHps)
+                        eq.allowedHardpoints = original;
+                });
                 eq.allowedHardpoints = allowedHps;
             }
 
-            int id = tankPrefab.GetInstanceID();
-            if (!AdjustedDropTankIds.Add(id))
-                return;
-
-            AdjustedDropTankPrefabs.Add(tankPrefab);
+            if (!shiftChildren) return;
             Transform tf = tankPrefab.transform;
             for (int i = 0; i < tf.childCount; i++)
             {
-                tf.GetChild(i).localPosition += DropTankOffsetDelta;
+                Transform child = tf.GetChild(i);
+                Vector3 position = child.localPosition;
+                current.Undo.Push(() =>
+                {
+                    if (child != null) child.localPosition = position;
+                });
+                child.localPosition = position + DropTankOffsetDelta;
             }
         }
 
@@ -1042,7 +1082,7 @@ namespace F22RealismMod
                 return 0;
             }
 
-            GameObject clone = UnityEngine.Object.Instantiate(srcPrefab, prefabContainer.transform, false);
+            GameObject clone = UnityEngine.Object.Instantiate(srcPrefab, current.Container.transform, false);
             clone.name = newEquipName;
             clone.transform.localPosition = Vector3.zero;
             clone.transform.localRotation = Quaternion.identity;
@@ -1119,22 +1159,318 @@ namespace F22RealismMod
                 }
             }
 
-            f22.allEquipPrefabs.Add(clone);
-            AddedEquipClones.Add(clone);
-            if (extInfo != null && extInfo.allEquipPrefabs != null && !extInfo.allEquipPrefabs.Contains(clone))
-            {
-                extInfo.allEquipPrefabs.Add(clone);
-            }
+            current.Clones.Add(clone);
+            current.Equipment.Add(clone);
+            if (extInfo != null && current.ExternalEquipment != null && current.ExternalEquipment != current.Equipment)
+                current.ExternalEquipment.Add(clone);
 
             if (!string.IsNullOrEmpty(resBase))
             {
                 string fullResPath = resBase + "/" + newEquipName;
-                VTResources.RegisterOverriddenResource(fullResPath, clone);
-                VTNetworkManager.RegisterOverrideResource(fullResPath, clone);
-                RegisteredResourcePaths.Add(fullResPath);
+                RegisterOverride<UnityEngine.Object>(LocalOverrides, fullResPath, clone,
+                    VTResources.RegisterOverriddenResource, VTResources.ResetOverriddenResource);
+                RegisterOverride<GameObject>(NetworkOverrides, fullResPath, clone,
+                    VTNetworkManager.RegisterOverrideResource, VTNetworkManager.UnregisterOverrideResource);
             }
 
             return 1;
+        }
+
+        private static void RegisterOverride<T>(System.Reflection.FieldInfo registry, string path, T clone,
+            Action<string, T> register, Action<string> unregister) where T : UnityEngine.Object
+        {
+            var resources = (Dictionary<string, T>)registry.GetValue(null);
+            T original = null;
+            if (resources != null) resources.TryGetValue(path, out original);
+
+            // Record each side before calling into the game: it can throw after inserting.
+            // Never reset an entry subsequently taken over by another mod.
+            current.Undo.Push(() =>
+            {
+                var live = (Dictionary<string, T>)registry.GetValue(null);
+                if (live == null || !live.TryGetValue(path, out T value) || !ReferenceEquals(value, clone))
+                    return;
+                try
+                {
+                    unregister(path);
+                }
+                finally
+                {
+                    // An unregister hook can throw before or after removing the entry.
+                    if (live.TryGetValue(path, out value) && ReferenceEquals(value, clone))
+                        live.Remove(path);
+                    if (original != null && !live.ContainsKey(path))
+                        register(path, original);
+                }
+            });
+            register(path, clone);
+        }
+    }
+
+    // Unity remaps the serialized references when it instantiates an upgraded prefab. This
+    // preserves the pre-upgrade values even on inactive clones that never ran Awake.
+    // The undo stack is instance-only: it owns objects added after spawning.
+    internal sealed class F22HardpointState : MonoBehaviour
+    {
+        [Serializable]
+        private struct Placement
+        {
+            public Transform Target, Parent;
+            public int Sibling;
+            public Vector3 Position, Scale;
+            public Quaternion Rotation;
+
+            public void Restore()
+            {
+                if (Target == null || (Parent == null && !ReferenceEquals(Parent, null))) return;
+                if (Target.parent != Parent) Target.SetParent(Parent, false);
+                Target.SetSiblingIndex(Sibling);
+                Target.localPosition = Position;
+                Target.localRotation = Rotation;
+                Target.localScale = Scale;
+            }
+        }
+
+        [Serializable]
+        private struct Precision
+        {
+            public ModuleRWR Target;
+            public float Original;
+        }
+
+        private enum Layout { Box, Card, Line, Label }
+
+        [Serializable]
+        private struct RectState
+        {
+            public RectTransform Target;
+            public Layout Kind;
+            public Vector2 Position, Size;
+            public Vector3 Scale;
+            public Quaternion Rotation;
+
+            public void Restore()
+            {
+                if (Target == null) return;
+                if (Kind == Layout.Box)
+                {
+                    Target.anchoredPosition = new Vector2(Position.x, Target.anchoredPosition.y);
+                    return;
+                }
+                Target.anchoredPosition = Position;
+                Target.localScale = Scale;
+                if (Kind != Layout.Card) Target.localRotation = Rotation;
+                if (Kind == Layout.Line) Target.sizeDelta = Size;
+            }
+        }
+
+        [Serializable]
+        private struct LineState
+        {
+            public UILineRenderer Target;
+            public bool Relative, Margins, NullPoints;
+            public float Thickness;
+            public Vector2[] Points;
+
+            public void Restore()
+            {
+                if (Target == null) return;
+                Target.relativeSize = Relative;
+                Target.UseMargins = Margins;
+                Target.LineThickness = Thickness;
+                Target.Points = NullPoints ? null : Points;
+                Target.SetVerticesDirty();
+            }
+        }
+
+        [Serializable]
+        private struct LabelState
+        {
+            public Text Target;
+            public string Original;
+        }
+
+        [SerializeField] private List<Placement> placements = new List<Placement>();
+        [SerializeField] private WeaponManager manager;
+        [SerializeField] private int[] symmetry;
+        [SerializeField] private List<Precision> precisions = new List<Precision>();
+        [SerializeField] private List<GameObject> hidden = new List<GameObject>();
+        [SerializeField] private List<GameObject> shown = new List<GameObject>();
+        [SerializeField] private List<RectState> rects = new List<RectState>();
+        [SerializeField] private List<LineState> lines = new List<LineState>();
+        [SerializeField] private List<LabelState> labels = new List<LabelState>();
+        [SerializeField] private List<MonoBehaviour> localization = new List<MonoBehaviour>();
+        [SerializeField] private bool released;
+
+        [NonSerialized] internal readonly Stack<Action> Undo = new Stack<Action>();
+
+        internal static F22HardpointState For(GameObject root)
+        {
+            F22HardpointState state = root.GetComponent<F22HardpointState>();
+            if (state != null)
+            {
+                if (!state.released) return state;
+                // A same-frame retry can still see a component waiting for Destroy.
+                foreach (F22HardpointState candidate in root.GetComponents<F22HardpointState>())
+                    if (candidate != null && !candidate.released) return candidate;
+            }
+            return root.AddComponent<F22HardpointState>();
+        }
+
+        internal void RememberTransform(Transform target)
+        {
+            foreach (Placement entry in placements)
+                if (entry.Target == target) return;
+            placements.Add(new Placement
+            {
+                Target = target, Parent = target.parent, Sibling = target.GetSiblingIndex(),
+                Position = target.localPosition, Rotation = target.localRotation, Scale = target.localScale
+            });
+        }
+
+        internal void RememberSymmetry(WeaponManager wm)
+        {
+            if (manager != null) return;
+            manager = wm;
+            symmetry = new int[4];
+            Array.Copy(wm.symmetryIndices, 7, symmetry, 0, 4);
+        }
+
+        internal void RememberPrecision(ModuleRWR target)
+        {
+            precisions.Add(new Precision { Target = target, Original = target.rwrPrecision });
+        }
+
+        internal void Hide(GameObject go)
+        {
+            if (!go.activeSelf) return;
+            if (!hidden.Contains(go)) hidden.Add(go);
+            go.SetActive(false);
+        }
+
+        internal void RememberBox(RectTransform box)
+        {
+            RememberRect(box, Layout.Box);
+        }
+
+        private void RememberRect(RectTransform target, Layout kind)
+        {
+            if (target == null) return;
+            foreach (RectState entry in rects)
+                if (entry.Target == target) return;
+            rects.Add(new RectState
+            {
+                Target = target, Kind = kind, Position = target.anchoredPosition,
+                Size = target.sizeDelta, Scale = target.localScale, Rotation = target.localRotation
+            });
+        }
+
+        private void RememberShown(Transform target, Layout kind)
+        {
+            if (!target.gameObject.activeSelf && !shown.Contains(target.gameObject))
+                shown.Add(target.gameObject);
+            RememberRect(target as RectTransform, kind);
+        }
+
+        internal void RememberCard(GameObject card)
+        {
+            // Capture the children before activating their parent: OnEnable can change text.
+            RememberShown(card.transform, Layout.Card);
+            Transform line = card.transform.Find("line");
+            if (line != null)
+            {
+                RememberShown(line, Layout.Line);
+                UILineRenderer renderer = line.GetComponent<UILineRenderer>();
+                if (renderer != null) RememberLine(renderer);
+            }
+
+            Transform label = card.transform.Find("extText");
+            if (label == null) return;
+            RememberShown(label, Layout.Label);
+            Text text = label.GetComponent<Text>();
+            if (text == null) return;
+            foreach (LabelState entry in labels)
+                if (entry.Target == text) return;
+            labels.Add(new LabelState { Target = text, Original = text.text });
+        }
+
+        private void RememberLine(UILineRenderer renderer)
+        {
+            foreach (LineState entry in lines)
+                if (entry.Target == renderer) return;
+            lines.Add(new LineState
+            {
+                Target = renderer, Relative = renderer.relativeSize, Margins = renderer.UseMargins,
+                Thickness = renderer.LineThickness, Points = renderer.Points, NullPoints = renderer.Points == null
+            });
+        }
+
+        internal void DisableLocalization(GameObject label)
+        {
+            foreach (MonoBehaviour behaviour in label.GetComponents<MonoBehaviour>())
+            {
+                if (behaviour == null || !behaviour.enabled ||
+                    behaviour.GetType().Name.IndexOf("Localization", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                if (!localization.Contains(behaviour)) localization.Add(behaviour);
+                behaviour.enabled = false;
+            }
+        }
+
+        internal void Own(GameObject clone)
+        {
+            Undo.Push(() =>
+            {
+                if (clone == null) return;
+                // Remove it from Find immediately, not at the end of the frame.
+                clone.SetActive(false);
+                clone.transform.SetParent(null, false);
+                Destroy(clone);
+            });
+        }
+
+        internal void AddPylon(List<ExternalOptionalHardpoints.Hardpoint> entries,
+            ExternalOptionalHardpoints.Hardpoint entry)
+        {
+            Undo.Push(() => entries.Remove(entry));
+            entries.Add(entry);
+        }
+
+        internal static void RestoreAll()
+        {
+            foreach (F22HardpointState state in Resources.FindObjectsOfTypeAll<F22HardpointState>())
+            {
+                if (state == null || state.released) continue;
+                state.released = true;
+                ExternalHardpointsPatch.RestoreSafely(state.Restore);
+                Destroy(state);
+            }
+        }
+
+        private void Restore()
+        {
+            ExternalHardpointsPatch.Rollback(Undo);
+            // Sibling indices were captured immediately before each move; undo in reverse.
+            for (int i = placements.Count - 1; i >= 0; i--)
+                ExternalHardpointsPatch.RestoreSafely(placements[i].Restore);
+            if (manager != null && manager.symmetryIndices != null && manager.symmetryIndices.Length >= 11)
+                Array.Copy(symmetry, 0, manager.symmetryIndices, 7, 4);
+            foreach (Precision entry in precisions)
+                if (entry.Target != null && entry.Target.rwrPrecision == TsdPrecisionTargeting.Alr94PrecisionDeg)
+                    entry.Target.rwrPrecision = entry.Original;
+
+            foreach (GameObject go in shown)
+                if (go != null) go.SetActive(false);
+            foreach (RectState entry in rects)
+                entry.Restore();
+            foreach (LineState entry in lines)
+                ExternalHardpointsPatch.RestoreSafely(entry.Restore);
+            foreach (MonoBehaviour behaviour in localization)
+                if (behaviour != null) behaviour.enabled = true;
+            foreach (LabelState entry in labels)
+                if (entry.Target != null) entry.Target.text = entry.Original;
+            foreach (GameObject go in hidden)
+                if (go != null) go.SetActive(true);
         }
     }
 

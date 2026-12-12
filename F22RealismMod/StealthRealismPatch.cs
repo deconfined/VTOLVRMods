@@ -25,6 +25,34 @@ namespace F22RealismMod
     /// </summary>
     internal static class StealthRealismPatch
     {
+        // Unity copies these baselines with the prefab and remaps the component
+        // and transform references, including on clones that never run Awake.
+        [Serializable]
+        internal sealed class EngineBackup
+        {
+            public ModuleEngine Engine;
+            public float Multiplier;
+            public HeatEmitter Emitter;
+            public AspectHeat Aspect;
+            public Transform AspectTransform;
+            public bool HasAspect;
+            [NonSerialized] public bool CapturedHere;
+        }
+
+        [Serializable]
+        internal sealed class ReturnBackup
+        {
+            public RadarCrossSection Component;
+            public float[] Values;
+            public float[] Installed;
+            [NonSerialized] public List<RadarCrossSection.RadarReturn> Returns;
+            [NonSerialized] public object FinalReturns;
+            [NonSerialized] public object FinalSize;
+            [NonSerialized] public float InstalledSize;
+            [NonSerialized] public bool CapturedFinal;
+            [NonSerialized] public int InstanceId;
+        }
+
         // All-aspect F-22A airframe RCS constants (clean, internal bays closed)
         private const float NoseRcs = 0.12f;
         private const float BeamRcs = 1.40f;
@@ -50,15 +78,84 @@ namespace F22RealismMod
 
         private static AspectHeat sharedNozzleAspectHeat;
 
+        private static F22StealthState GetState(GameObject root)
+        {
+            var state = root.GetComponent<F22StealthState>();
+            if (state != null && state.Retired)
+            {
+                foreach (var candidate in root.GetComponents<F22StealthState>())
+                    if (!candidate.Retired) return candidate;
+                state = null;
+            }
+            return state != null ? state : root.AddComponent<F22StealthState>();
+        }
+
+        internal static void Unregister(int id)
+        {
+            F22RcsInstanceIds.Remove(id);
+        }
+
         public static void Cleanup()
         {
+            foreach (var state in Resources.FindObjectsOfTypeAll<F22StealthState>())
+            {
+                if (state == null || state.Retired) continue;
+                for (int i = state.Engines.Count - 1; i >= 0; i--)
+                {
+                    EngineBackup b = state.Engines[i];
+                    if (b.Engine != null && b.Engine.thrustHeatMult == CooledThrustHeatMult)
+                        b.Engine.thrustHeatMult = b.Multiplier;
+                    if (b.Emitter == null || b.Emitter.aspectHeat != sharedNozzleAspectHeat) continue;
+                    b.Emitter.aspectHeat = b.Aspect;
+                    if (b.Emitter.heatAspectTransform == state.transform)
+                        b.Emitter.heatAspectTransform = b.AspectTransform;
+                    if (HasAspectHeatField != null && (bool)HasAspectHeatField.GetValue(b.Emitter))
+                    {
+                        // Awake derives this private, nonserialized flag from the asset.
+                        HasAspectHeatField.SetValue(b.Emitter, b.CapturedHere ? b.HasAspect : b.Aspect != null);
+                    }
+                }
+                foreach (var b in state.Returns)
+                {
+                    RadarCrossSection rcs = b.Component;
+                    if (rcs == null) continue;
+                    var returns = b.Returns ?? rcs.returns;
+                    if (returns != null && b.Values != null && returns.Count == b.Values.Length)
+                    {
+                        for (int i = 0; i < returns.Count; i++)
+                        {
+                            var sample = returns[i];
+                            if (sample.returnValue != b.Installed[i]) continue;
+                            sample.returnValue = b.Values[i];
+                            returns[i] = sample;
+                        }
+                    }
+                    if (!b.CapturedFinal) continue;
+                    if (FinalReturnsField != null && ReferenceEquals(FinalReturnsField.GetValue(rcs), b.Returns))
+                        FinalReturnsField.SetValue(rcs, b.FinalReturns);
+                    if (FinalSizeField != null && (float)FinalSizeField.GetValue(rcs) == b.InstalledSize)
+                        FinalSizeField.SetValue(rcs, b.FinalSize);
+                }
+                state.Engines.Clear();
+                state.Returns.Clear();
+                state.Retired = true;
+                UnityEngine.Object.Destroy(state);
+            }
             F22RcsInstanceIds.Clear();
 
-            if (sharedNozzleAspectHeat != null)
+            if (sharedNozzleAspectHeat == null) return;
+            AspectHeat asset = sharedNozzleAspectHeat;
+            sharedNozzleAspectHeat = null;
+            foreach (var emitter in Resources.FindObjectsOfTypeAll<HeatEmitter>())
             {
-                UnityEngine.Object.Destroy(sharedNozzleAspectHeat);
-                sharedNozzleAspectHeat = null;
+                if (emitter != null && emitter.aspectHeat == asset)
+                {
+                    // A separately cloned child or another consumer still owns a reference.
+                    asset.hideFlags &= ~HideFlags.DontUnloadUnusedAsset;
+                    return;
+                }
             }
+            UnityEngine.Object.Destroy(asset);
         }
 
         private static AspectHeat GetOrCreateNozzleAspectHeat()
@@ -130,7 +227,24 @@ namespace F22RealismMod
             if (!TsdPrecisionTargeting.IsF22GameObject(root))
                 return;
 
-            F22RcsInstanceIds.Add(rcs.GetInstanceID());
+            var state = GetState(root);
+            ReturnBackup backup = null;
+            foreach (var saved in state.Returns)
+                if (saved.Component == rcs) { backup = saved; break; }
+            if (backup == null)
+            {
+                backup = new ReturnBackup { Component = rcs };
+                state.Returns.Add(backup);
+            }
+            backup.InstanceId = rcs.GetInstanceID();
+            F22RcsInstanceIds.Add(backup.InstanceId);
+            if (!rcs.useProfile && !backup.CapturedFinal)
+            {
+                backup.FinalReturns = FinalReturnsField?.GetValue(rcs);
+                backup.FinalSize = FinalSizeField?.GetValue(rcs);
+                backup.CapturedFinal = true;
+            }
+            backup.Returns = rcs.returns;
 
             float mult = rcs.overrideMultiplier > 0.001f ? rcs.overrideMultiplier : 0.5f;
             float size = rcs.size > 0.001f ? rcs.size : 10.387f;
@@ -138,14 +252,22 @@ namespace F22RealismMod
 
             if (rcs.returns != null && rcs.returns.Count > 0 && scaleDenom > 0.001f)
             {
+                bool capture = backup.Values == null || backup.Values.Length != rcs.returns.Count;
+                if (capture)
+                {
+                    backup.Values = new float[rcs.returns.Count];
+                    backup.Installed = new float[rcs.returns.Count];
+                }
                 for (int i = 0; i < rcs.returns.Count; i++)
                 {
                     RadarCrossSection.RadarReturn ret = rcs.returns[i];
+                    if (capture) backup.Values[i] = ret.returnValue;
                     if (ret.normal.sqrMagnitude > 1e-6f)
                     {
                         ret.returnValue = EvalF22AirframeRcs(ret.normal.normalized) / scaleDenom;
                         rcs.returns[i] = ret;
                     }
+                    backup.Installed[i] = ret.returnValue;
                 }
             }
 
@@ -155,6 +277,7 @@ namespace F22RealismMod
             }
             if (FinalSizeField != null && !rcs.useProfile)
             {
+                backup.InstalledSize = size;
                 FinalSizeField.SetValue(rcs, size);
             }
         }
@@ -209,6 +332,7 @@ namespace F22RealismMod
         private static void ConfigureNozzleIrStealth(GameObject f22Root)
         {
             AspectHeat nozzleAspect = GetOrCreateNozzleAspectHeat();
+            var state = GetState(f22Root);
             ModuleEngine[] engines = f22Root.GetComponentsInChildren<ModuleEngine>(true);
             int updated = 0;
 
@@ -217,6 +341,22 @@ namespace F22RealismMod
                 ModuleEngine eng = engines[i];
                 if (eng == null) continue;
 
+                bool captured = false;
+                foreach (var saved in state.Engines)
+                    if (saved.Engine == eng && saved.Emitter == eng.heat) { captured = true; break; }
+                if (!captured)
+                {
+                    state.Engines.Add(new EngineBackup
+                    {
+                        Engine = eng,
+                        Multiplier = eng.thrustHeatMult,
+                        Emitter = eng.heat,
+                        Aspect = eng.heat != null ? eng.heat.aspectHeat : null,
+                        AspectTransform = eng.heat != null ? eng.heat.heatAspectTransform : null,
+                        HasAspect = eng.heat != null && HasAspectHeatField != null && (bool)HasAspectHeatField.GetValue(eng.heat),
+                        CapturedHere = true
+                    });
+                }
                 eng.thrustHeatMult = CooledThrustHeatMult;
 
                 if (eng.heat != null)
@@ -322,6 +462,19 @@ namespace F22RealismMod
         }
     }
 
+    internal sealed class F22StealthState : MonoBehaviour
+    {
+        public List<StealthRealismPatch.EngineBackup> Engines = new List<StealthRealismPatch.EngineBackup>();
+        public List<StealthRealismPatch.ReturnBackup> Returns = new List<StealthRealismPatch.ReturnBackup>();
+        public bool Retired;
+
+        private void OnDestroy()
+        {
+            foreach (var backup in Returns)
+                StealthRealismPatch.Unregister(backup.InstanceId);
+        }
+    }
+
     /// <summary>
     /// Helper attached to a newly spawned F-22A that:
     /// 1. Enables AN/APG-77 LPI radar by default after RaptorLPI.Awake() and OnLoadVehicleData()
@@ -335,14 +488,58 @@ namespace F22RealismMod
         private MonoBehaviour raptorLpi;
         private PropertyInfo lpiEnabledProp;
         private MethodInfo toggleLpiMethod;
-        private readonly List<MFDPage> radarPages = new List<MFDPage>();
-        private readonly List<MFDPage.MFDButtonInfo> radarButtons = new List<MFDPage.MFDButtonInfo>();
+        private readonly List<F22PageButton> radarButtons = new List<F22PageButton>();
+        private bool shutdown;
+        private bool changedDefault;
         private bool lastLpiState;
         private float nextSyncTime;
 
+        internal static void Cleanup()
+        {
+            foreach (var helper in Resources.FindObjectsOfTypeAll<F22LpiDefaultHelper>())
+            {
+                if (helper == null) continue;
+                helper.Shutdown();
+                Destroy(helper);
+            }
+        }
+
+        private void Shutdown()
+        {
+            if (shutdown) return;
+            shutdown = true;
+            enabled = false;
+            StopAllCoroutines();
+            foreach (var binding in radarButtons)
+            {
+                binding.Button.OnPress.RemoveListener(OnRadarLpiButtonPressed);
+                binding.Restore();
+            }
+            radarButtons.Clear();
+            if (changedDefault && ReadLpiEnabled())
+            {
+                try
+                {
+                    toggleLpiMethod.Invoke(raptorLpi, null);
+                }
+                catch (TargetInvocationException ex)
+                {
+                    Main.LogWarn("Could not restore LPI default: " + ex.InnerException);
+                }
+            }
+            raptorLpi = null;
+            toggleLpiMethod = null;
+            lpiEnabledProp = null;
+        }
+
+        private void OnDestroy()
+        {
+            Shutdown();
+        }
+
         private void Start()
         {
-            if (!applied)
+            if (!shutdown && !applied)
             {
                 StartCoroutine(InitializeLpiAndRadarButton());
             }
@@ -353,7 +550,7 @@ namespace F22RealismMod
             // Wait one frame so Awake(), SetupForFlight, and PersistentVehicleData.OnLoadVehicleData() complete
             yield return null;
 
-            if (applied)
+            if (shutdown || applied)
                 yield break;
             applied = true;
 
@@ -395,6 +592,7 @@ namespace F22RealismMod
                 {
                     toggleLpiMethod.Invoke(raptorLpi, null);
                     currentlyEnabled = ReadLpiEnabled();
+                    changedDefault = currentlyEnabled;
                     Main.Log("Enabled AN/APG-77 LPI radar by default on F-22A spawn.");
                 }
 
@@ -404,6 +602,8 @@ namespace F22RealismMod
             catch (Exception ex)
             {
                 Main.LogWarn("Could not initialize RaptorLPI / RADAR MFD LPI button on F-22A: " + ex.Message);
+                Shutdown();
+                Destroy(this);
             }
         }
 
@@ -440,36 +640,9 @@ namespace F22RealismMod
                 btn.OnRelease = new UnityEvent();
                 btn.OnPress.AddListener(OnRadarLpiButtonPressed);
 
-                MFDPage.MFDButtonInfo[] existing = page.buttons ?? new MFDPage.MFDButtonInfo[0];
-                int replaceIdx = -1;
-                for (int b = 0; b < existing.Length; b++)
-                {
-                    if (existing[b] != null && existing[b].button == MFD.MFDButtons.T2)
-                    {
-                        replaceIdx = b;
-                        break;
-                    }
-                }
-
-                if (replaceIdx >= 0)
-                {
-                    existing[replaceIdx] = btn;
-                }
-                else
-                {
-                    MFDPage.MFDButtonInfo[] expanded = new MFDPage.MFDButtonInfo[existing.Length + 1];
-                    Array.Copy(existing, expanded, existing.Length);
-                    expanded[existing.Length] = btn;
-                    page.buttons = expanded;
-                }
-
-                if (page.isOpen && page.mfd != null)
-                {
-                    page.SetPageButton(btn);
-                }
-
-                radarPages.Add(page);
-                radarButtons.Add(btn);
+                var binding = new F22PageButton(page, btn);
+                radarButtons.Add(binding);
+                binding.Refresh();
                 installed++;
             }
 
@@ -488,6 +661,7 @@ namespace F22RealismMod
             {
                 toggleLpiMethod.Invoke(raptorLpi, null);
                 bool nowOn = ReadLpiEnabled();
+                changedDefault = false;
                 lastLpiState = nowOn;
                 RefreshRadarButtonLabels(nowOn);
             }
@@ -500,22 +674,16 @@ namespace F22RealismMod
         private void RefreshRadarButtonLabels(bool lpiOn)
         {
             string lbl = lpiOn ? "LPI+" : "LPI-";
-            for (int i = 0; i < radarPages.Count; i++)
+            foreach (var binding in radarButtons)
             {
-                MFDPage page = radarPages[i];
-                MFDPage.MFDButtonInfo btn = radarButtons[i];
-                if (page == null || btn == null) continue;
-                btn.label = lbl;
-                if (page.isOpen && page.mfd != null)
-                {
-                    page.SetPageButton(btn);
-                }
+                binding.Button.label = lbl;
+                binding.Refresh();
             }
         }
 
         private void Update()
         {
-            if (raptorLpi == null || radarPages.Count == 0)
+            if (raptorLpi == null || radarButtons.Count == 0)
                 return;
 
             if (Time.time < nextSyncTime)
@@ -525,6 +693,7 @@ namespace F22RealismMod
             bool currentLpi = ReadLpiEnabled();
             if (currentLpi != lastLpiState)
             {
+                changedDefault = false;
                 lastLpiState = currentLpi;
                 RefreshRadarButtonLabels(currentLpi);
             }
