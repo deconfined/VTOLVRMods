@@ -1,0 +1,11 @@
+{
+  "$schema": "https://gitlab.com/vtolvr-mods/ModLoader/-/raw/release/schema.json",
+  "Title": "AGM-89 Seaskim Evasive Fix",
+  "Description": "Fixes vanilla VTOL VR's AGM-89 anti-ship missile plunging into the ocean, orbiting, or overflying targets in Seaskim Evasive mode. Upgrades SSEvasive radar acquisition range for moving ships, enforces a safe parabolic descent/flare envelope during pre-terminal approach and search, and replaces the unstable lateral-offset weave with a 3D aerodynamic lift-vector controller featuring full pushover authority from high altitude, smooth +-22 deg sea-skimming S-turns, anti-orbit breakout, and a dead-center waterline hull strike. Leaves Direct, SeaSkim, and Popup modes completely untouched. Works across all vanilla and custom aircraft in SP and MP.",
+  "MetaData": {
+    "DllName": "AGM89SeaskimFix.dll",
+    "AllowLoadOnStart": true,
+    "ShowOnMainList": true,
+    "DllHash": ""
+  }
+}
