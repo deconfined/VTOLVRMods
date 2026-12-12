@@ -14,10 +14,15 @@ namespace A10RealismMod
     /// </summary>
     internal static class Aim9XRealismPatch
     {
-        private static readonly HashSet<int> SubscribedLaunchers = new HashSet<int>();
+        private static readonly HashSet<MissileLauncher> SubscribedLaunchers = new HashSet<MissileLauncher>();
 
         public static void Cleanup()
         {
+            foreach (var launcher in SubscribedLaunchers)
+            {
+                if (launcher != null)
+                    launcher.OnLoadMissile -= TuneAim9X;
+            }
             SubscribedLaunchers.Clear();
         }
 
@@ -38,7 +43,8 @@ namespace A10RealismMod
                 return;
 
             MissileLauncher ml = hpml.ml;
-            if (SubscribedLaunchers.Add(ml.GetInstanceID()))
+            SubscribedLaunchers.RemoveWhere(launcher => launcher == null);
+            if (SubscribedLaunchers.Add(ml))
             {
                 ml.OnLoadMissile += TuneAim9X;
             }
