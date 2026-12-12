@@ -22,6 +22,14 @@ All F-16C 3D models, cockpit, textures, audio, flight systems, and base aircraft
 - **AIM-9X Block II Realism (`Aim9XRealismPatch.cs`):** Upgraded imaging-IR countermeasure rejection and 2D thrust-vectoring high-off-boresight maneuverability.
 - **USAF-Style Predictive Auto-GCAS (`AutoGcasSystem.cs`):** Added predictive terrain look-ahead Auto-GCAS (`MFD OPT -> L5`, cycling `NORM / LOW / OFF`, default `NORM`) with converging HUD break-X chevrons, smooth 5G roll-to-wings-level recovery, and forward-stick pilot override.
 
+### v1.0.1 — Smoother Auto-GCAS Handoff and Reload Fixes
+
+This patch gives the fixes already included in the v1.0.0 GitHub build a distinct version number.
+
+- **Auto-GCAS recovery:** Control returns to the pilot more smoothly after recovery.
+- **Disabling or unloading the mod:** Auto-GCAS warnings and HUD cues clear, and the system stops applying control inputs.
+- **Aircraft reload:** Reloading the aircraft restores the original menu labels and equipment.
+
 ## Building
 
 ```powershell
