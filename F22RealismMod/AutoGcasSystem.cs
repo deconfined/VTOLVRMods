@@ -146,6 +146,80 @@ namespace F22RealismMod
         }
     }
 
+    internal static class PitchSchedule
+    {
+        private const float LowKp = 3.0f;
+        private const float MidKp = 1.05f;
+        private const float HighKp = 0.90f;
+        private const float LowKi = 1.30f;
+        private const float MaxKi = 4.20f;
+        private const float MinAuthority = 0.30f;
+        private const float LowMaxIntegralOutput = 0.18f;
+        private const float HighMaxIntegralOutput = 0.34f;
+
+        internal static float GetPitchAuthority(AeroPitchFactorByAirspeed.SurfaceSetting[] settings,
+            AeroController.ControlSurfaceTransform[] surfaces)
+        {
+            if (settings == null || settings.Length == 0 || surfaces == null) return 1f;
+
+            // Use the least attenuated output, so a weaker surface cannot amplify its partner.
+            float strongest = MinAuthority;
+            foreach (var setting in settings)
+            {
+                if (setting == null || (uint)setting.idx >= (uint)surfaces.Length) return 1f;
+                var surface = surfaces[setting.idx];
+                if (surface == null || setting.factor == 0f) return 1f;
+                float ratio = surface.pitchFactor / setting.factor;
+                if (!(ratio > 0f && ratio < 1f)) return 1f;
+                strongest = Math.Max(strongest, ratio);
+            }
+            return strongest;
+        }
+
+        internal static void Apply(PID pid, ref float accumulator, float indicatedAirspeed,
+            float pitchAuthority)
+        {
+            float kp;
+            if (indicatedAirspeed <= 180f)
+                kp = LowKp;
+            else if (indicatedAirspeed < 360f)
+                kp = LowKp + (MidKp - LowKp) * ((indicatedAirspeed - 180f) / 180f);
+            else if (indicatedAirspeed < 440f)
+                kp = MidKp + (HighKp - MidKp) * ((indicatedAirspeed - 360f) / 80f);
+            else
+                kp = HighKp;
+
+            // The pitch-rate integrator supplies the F-22A's synthetic static pitch stability.
+            // Scale ki inversely with live stabilator authority so closed-loop stiffness stays
+            // above the supersonic negative static margin as AeroPitchFactorByAirspeed ramps
+            // pitchFactor down to 0.30 above Mach 1.3, while keeping kp low for high-IAS damping.
+            float auth = (pitchAuthority > 0f && pitchAuthority < 1f)
+                ? Math.Max(MinAuthority, pitchAuthority)
+                : 1f;
+            float ki = Math.Min(MaxKi, Math.Max(LowKi, LowKi / auth));
+            float tAuth = Math.Max(0f, Math.Min(1f, (1f - auth) / (1f - MinAuthority)));
+            float maxIntegralOutput = LowMaxIntegralOutput + (HighMaxIntegralOutput - LowMaxIntegralOutput) * tAuth;
+            float limit = maxIntegralOutput / ki;
+            SetGains(pid, ref accumulator, kp, ki, 0f, -limit, limit);
+        }
+
+        internal static void SetGains(PID pid, ref float accumulator, float kp, float ki, float kd,
+            float iMin, float iMax)
+        {
+            if (pid.kp == kp && pid.ki == ki && pid.kd == kd && pid.iMin == iMin && pid.iMax == iMax)
+                return;
+
+            if (pid.ki != ki)
+                accumulator = ki == 0f ? 0f : (float)((double)pid.ki * accumulator / ki);
+            accumulator = Math.Max(iMin, Math.Min(iMax, accumulator));
+            pid.kp = kp;
+            pid.ki = ki;
+            pid.kd = kd;
+            pid.iMin = iMin;
+            pid.iMax = iMax;
+        }
+    }
+
     internal sealed class AutoGcasController : MonoBehaviour
     {
         private enum GcasMode
@@ -191,12 +265,25 @@ namespace F22RealismMod
         private readonly List<AssistBinding> bindings = new List<AssistBinding>();
         private AssistBinding mainBinding;
         private FlightAssist mainFlightAssist => mainBinding.Assist;
+        private AeroPitchFactorByAirspeed pitchFactor;
+        private FAPitchPIDSpeedCurve pitchSpeedCurve;
         private VTOLAutoPilot vtolAutoPilot;
         private GearAnimator gearAnimator;
         private FlightWarnings flightWarnings;
 
+        private static readonly AccessTools.FieldRef<PID, float> PitchAccumulator = ResolvePitchAccumulator();
+
+        private static AccessTools.FieldRef<PID, float> ResolvePitchAccumulator()
+        {
+            var field = AccessTools.Field(typeof(PID), "acc");
+            if (field == null || field.IsStatic || field.IsInitOnly || field.FieldType != typeof(float))
+                return null;
+            return AccessTools.FieldRefAccess<PID, float>(field.Name);
+        }
+
         private PID scheduledPitchPid;
         private bool originalIntegratorCurve;
+        private bool originalUsePCurve;
         private float originalOverGReduction;
         private float originalKp, originalKi, originalKd, originalIMin, originalIMax;
 
@@ -280,6 +367,25 @@ namespace F22RealismMod
                     mainBinding = binding;
             }
 
+            if (PitchAccumulator == null)
+                Main.LogWarn("PID.acc unavailable; leaving the game's pitch settings unchanged.");
+
+            foreach (var factor in GetComponentsInChildren<AeroPitchFactorByAirspeed>())
+            {
+                if (!IsMainPitchFactor(factor)) continue;
+                pitchFactor = factor;
+                break;
+            }
+
+            foreach (var curve in GetComponentsInChildren<FAPitchPIDSpeedCurve>(true))
+            {
+                if (curve != null && curve.flightAssist == mainFlightAssist)
+                {
+                    pitchSpeedCurve = curve;
+                    break;
+                }
+            }
+
             BuildHudSymbology(localTf);
             InstallMfdOptionsToggle(localTf);
 
@@ -318,6 +424,8 @@ namespace F22RealismMod
             bindings.Clear();
             RestoreFbwSettings();
             mainBinding = null;
+            pitchFactor = null;
+            pitchSpeedCurve = null;
             localTf = null;
             flightInfo = null;
             rb = null;
@@ -348,9 +456,17 @@ namespace F22RealismMod
             root = null;
         }
 
+        private bool IsMainPitchFactor(AeroPitchFactorByAirspeed factor)
+        {
+            return factor != null && factor.isActiveAndEnabled && factor.flightInfo == flightInfo &&
+                mainFlightAssist.flightInfo == flightInfo && factor.aeroController != null &&
+                factor.aeroController.isActiveAndEnabled && mainFlightAssist.outputs != null &&
+                Array.IndexOf(mainFlightAssist.outputs, factor.aeroController) >= 0;
+        }
+
         private void UpdateFbwGainSchedule(FlightAssist fa)
         {
-            if (fa != mainFlightAssist) return;
+            if (PitchAccumulator == null || fa != mainFlightAssist) return;
             if (scheduledPitchPid != fa.pitchPID)
             {
                 RestoreFbwSettings();
@@ -358,6 +474,8 @@ namespace F22RealismMod
                 scheduledPitchPid = fa.pitchPID;
                 originalIntegratorCurve = fa.usePitchIntegratorCurve;
                 originalOverGReduction = fa.overGReductionMult;
+                if (pitchSpeedCurve != null)
+                    originalUsePCurve = pitchSpeedCurve.usePCurve;
                 originalKp = scheduledPitchPid.kp;
                 originalKi = scheduledPitchPid.ki;
                 originalKd = scheduledPitchPid.kd;
@@ -366,31 +484,15 @@ namespace F22RealismMod
             }
             if (scheduledPitchPid == null) return;
 
-            // Real F-22A Digital FLCS dynamic-pressure (q) pitch gain scheduling:
-            // Stock F-22A mod uses static kp=4.0, iMax=+-0.40, and an inverted pitchICurve that cranks
-            // ki UP to 3.0 above 485 kt -> causes high-speed (>=700 kt) G-limiter stair-stepping.
-            // Keep snappy supermaneuverable feel below 350 kt (180 m/s), then schedule gains smoothly
-            // down as IAS rises through 700 kt (360 m/s) to 855 kt (440 m/s).
             float ias = flightInfo.indicatedAirspeed;
-            float tMid = Mathf.InverseLerp(180.0f, 360.0f, ias);
-            float tHigh = Mathf.InverseLerp(360.0f, 440.0f, ias);
-
             fa.usePitchIntegratorCurve = false;
-            fa.pitchPID.kp = (ias <= 360.0f)
-                ? Mathf.Lerp(3.0f, 1.05f, tMid)
-                : Mathf.Lerp(1.05f, 0.80f, tHigh);
-            fa.pitchPID.ki = (ias <= 360.0f)
-                ? Mathf.Lerp(1.30f, 1.00f, tMid)
-                : Mathf.Lerp(1.00f, 0.75f, tHigh);
-
-            float iLim = (ias <= 360.0f)
-                ? Mathf.Lerp(0.12f, 0.06f, tMid)
-                : Mathf.Lerp(0.06f, 0.05f, tHigh);
-            fa.pitchPID.iMin = -iLim;
-            fa.pitchPID.iMax = iLim;
-            fa.pitchPID.kd = 0.0f;
-
-            fa.overGReductionMult = Mathf.Lerp(2.4f, 1.5f, tMid);
+            if (pitchSpeedCurve != null)
+                pitchSpeedCurve.usePCurve = false;
+            float authority = IsMainPitchFactor(pitchFactor)
+                ? PitchSchedule.GetPitchAuthority(pitchFactor.surfaceIndices, pitchFactor.aeroController.controlSurfaces)
+                : 1f;
+            PitchSchedule.Apply(scheduledPitchPid, ref PitchAccumulator(scheduledPitchPid), ias, authority);
+            fa.overGReductionMult = Mathf.Lerp(2.4f, 1.5f, Mathf.InverseLerp(180.0f, 360.0f, ias));
         }
 
         private void RestoreFbwSettings()
@@ -401,11 +503,12 @@ namespace F22RealismMod
                 mainFlightAssist.usePitchIntegratorCurve = originalIntegratorCurve;
                 mainFlightAssist.overGReductionMult = originalOverGReduction;
             }
-            scheduledPitchPid.kp = originalKp;
-            scheduledPitchPid.ki = originalKi;
-            scheduledPitchPid.kd = originalKd;
-            scheduledPitchPid.iMin = originalIMin;
-            scheduledPitchPid.iMax = originalIMax;
+            if (pitchSpeedCurve != null)
+            {
+                pitchSpeedCurve.usePCurve = originalUsePCurve;
+            }
+            PitchSchedule.SetGains(scheduledPitchPid, ref PitchAccumulator(scheduledPitchPid),
+                originalKp, originalKi, originalKd, originalIMin, originalIMax);
             scheduledPitchPid = null;
         }
 

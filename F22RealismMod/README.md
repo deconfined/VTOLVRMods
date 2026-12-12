@@ -43,6 +43,10 @@ This patch gives the fixes already included in the v1.0.3 GitHub build a distinc
 - **TSD Labels:** The mod no longer overwrites existing L3 button labels.
 - **Mod Reloads:** Unloading the mod restores the original cockpit pages and loadout layout. Reloading no longer causes duplicate updates or leaves old display graphics in place.
 
+### v1.0.5 — Supersonic Pitch Stability & High-Speed FLCS Fix
+- **Mach 1.3+ Pitch Stability (`AutoGcasSystem.cs`):** Scaled pitch integral gain inversely with live stabilator authority (`1.30 → 4.20`) with a continuous bumpless integral ceiling (`0.18 → 0.34`), eliminating uncommanded nose-up pitch and sharp nose-down overshoots above Mach 1.3 while keeping `kp` damped (`3.0 → 1.05 → 0.90`) to prevent high-IAS G-limiter stair-stepping.
+- **FBW Speed Curve Ownership (`AutoGcasSystem.cs`):** Disabled the base prefab's competing `FAPitchPIDSpeedCurve` while the mod's pitch schedule is active and restored its original state cleanly on unload.
+
 ## Building
 
 ```powershell
