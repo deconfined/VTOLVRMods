@@ -1,0 +1,11 @@
+{
+  "$schema": "https://gitlab.com/vtolvr-mods/ModLoader/-/raw/release/schema.json",
+  "Title": "F-16C Block 50+ Realism & Loadout Expansion",
+  "Description": "Pure runtime Block 50+ realism & loadout patch for Cmbersome & team's F-16C Viper mod (3346173029 — full credit to Cmbersome, Microsoft Word/NotBoris, Danku, and Dubya). Contains ZERO assets, models, textures, audio, or code from the original F-16C mod in any form; requires the original F-16C mod (and Custom Aircraft v1.13 Adapter on v1.13+). Adds AIM-120D across wingtip/outboard/mid-wing rails, single GBU-38 JDAM, GBU-53/B StormBreaker x4, and dual CBU-97 SFW x2 racks; corrects M61A1 Vulcan & AN/AAQ-33 Sniper XR labels; upgrades AIM-9X Block II to IIR flare rejection & 2D TVC agility; and adds USAF-style predictive Auto-GCAS (NORM/LOW/OFF on MFD OPT L5, converging HUD chevrons, 5G pull-up, forward-stick override).",
+  "MetaData": {
+    "DllName": "F16RealismMod.dll",
+    "AllowLoadOnStart": true,
+    "ShowOnMainList": true,
+    "DllHash": ""
+  }
+}
