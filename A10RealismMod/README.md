@@ -27,6 +27,14 @@ All A-10 3D models, cockpit, textures, audio, flight systems, and base aircraft 
   - Added `AN/AAQ-33 Sniper XR` pod with an extra 0.8° ultra-narrow zoom step, symmetric TGP mounting (`HP 2 & 9`), and `ALQ-184` ECM pod support (`HP 1 or 10`).
   - Enforced realistic station limits: 2,000 lb bombs restricted to heavy pylons (`HP 4, 7, 11`) and triple 500 lb racks removed from tight belly stations (`HP 5, 6`) to prevent centerline clipping.
 
+### v1.0.1 — Aircraft Reload and Equipment Swap Fixes
+
+This patch gives the fixes already included in the v1.0.0 GitHub build a distinct version number.
+
+- **Aircraft settings:** Reloading the aircraft or uninstalling the mod restores the original menu options and engine settings.
+- **Equipment swaps:** Swapping out equipment removes the extra zoom step.
+- **Re-enabling the mod:** Old menu entries no longer linger, and updates no longer run twice.
+
 ## Building
 
 ```powershell
