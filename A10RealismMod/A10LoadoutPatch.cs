@@ -27,63 +27,61 @@ namespace A10RealismMod
         private const string SniperEquipName = "a10_ext_sniper_tgp";
         private const float SniperExtraZoomFovDeg = 0.8f;
 
-        private static bool upgraded;
+        private static PlayerVehicle owner;
+        private static GameObject ownerPrefab;
+        private static List<GameObject> ownerEquips;
+        private static List<GameObject> externalEquips;
+        private static bool upgrading;
         private static GameObject prefabContainer;
-        private static readonly List<string> RegisteredResourcePaths = new List<string>();
+        private static readonly List<string> LocalPaths = new List<string>();
+        private static readonly List<string> NetworkPaths = new List<string>();
         private static readonly List<GameObject> AddedEquipClones = new List<GameObject>();
+        private static readonly Dictionary<HPEquippable, string> OriginalStations = new Dictionary<HPEquippable, string>();
+        private static readonly System.Reflection.MethodInfo CreateDictionary =
+            AccessTools.Method(typeof(PlayerVehicle), "CreateEquipDictionary");
 
         public static void Cleanup()
         {
-            for (int i = 0; i < RegisteredResourcePaths.Count; i++)
+            SniperZoomOwner.RestoreAll();
+            foreach (string path in NetworkPaths)
             {
-                string path = RegisteredResourcePaths[i];
-                try
-                {
-                    VTResources.ResetOverriddenResource(path);
-                }
-                catch
-                {
-                }
-                try
-                {
-                    VTNetworkManager.UnregisterOverrideResource(path);
-                }
-                catch
-                {
-                }
+                try { VTNetworkManager.UnregisterOverrideResource(path); }
+                catch (Exception ex) { Main.LogWarn("Could not unregister " + path + ": " + ex); }
             }
-            RegisteredResourcePaths.Clear();
-
-            PlayerVehicle a10 = TryGetA10Vehicle();
-            if (a10 != null && AddedEquipClones.Count > 0)
+            NetworkPaths.Clear();
+            foreach (string path in LocalPaths)
             {
-                ExternalVehicleInfo extInfo = a10.vehiclePrefab != null
-                    ? a10.vehiclePrefab.GetComponent<ExternalVehicleInfo>()
-                    : null;
+                try { VTResources.ResetOverriddenResource(path); }
+                catch (Exception ex) { Main.LogWarn("Could not reset " + path + ": " + ex); }
+            }
+            LocalPaths.Clear();
 
-                for (int i = 0; i < AddedEquipClones.Count; i++)
-                {
-                    GameObject clone = AddedEquipClones[i];
-                    if (clone == null) continue;
-                    if (a10.allEquipPrefabs != null) a10.allEquipPrefabs.Remove(clone);
-                    if (extInfo != null && extInfo.allEquipPrefabs != null) extInfo.allEquipPrefabs.Remove(clone);
-                }
+            foreach (var entry in OriginalStations)
+            {
+                if (entry.Key != null) entry.Key.allowedHardpoints = entry.Value;
+            }
+            OriginalStations.Clear();
 
-                var createDict = AccessTools.Method(typeof(PlayerVehicle), "CreateEquipDictionary");
-                if (createDict != null)
-                {
-                    try { createDict.Invoke(a10, null); } catch { }
-                }
+            // The vehicle can be rebound to a new prefab or list before cleanup runs.
+            foreach (GameObject clone in AddedEquipClones)
+            {
+                ownerEquips.Remove(clone);
+                if (externalEquips != ownerEquips) externalEquips?.Remove(clone);
+                if (owner != null && owner.allEquipPrefabs != ownerEquips)
+                    owner.allEquipPrefabs?.Remove(clone);
             }
             AddedEquipClones.Clear();
-
-            if (prefabContainer != null)
+            if (owner != null && owner.allEquipPrefabs != null)
             {
-                UnityEngine.Object.Destroy(prefabContainer);
-                prefabContainer = null;
+                try { CreateDictionary.Invoke(owner, null); }
+                catch (Exception ex) { Main.LogWarn("Could not rebuild equipment dictionary: " + ex); }
             }
-
-            upgraded = false;
+            owner = null;
+            ownerPrefab = null;
+            ownerEquips = null;
+            externalEquips = null;
+            if (prefabContainer != null) UnityEngine.Object.Destroy(prefabContainer);
+            prefabContainer = null;
         }
 
         private static PlayerVehicle FindPlayerVehicleQuiet(string vehicleName)
@@ -114,22 +112,59 @@ namespace A10RealismMod
 
         public static bool EnsureA10Upgraded(PlayerVehicle a10Override = null)
         {
-            if (upgraded)
+            if (upgrading) return false;
+            upgrading = true;
+            try
+            {
+                PlayerVehicle a10 = a10Override != null ? a10Override : TryGetA10Vehicle();
+                if (a10 == null) return false;
+                GameObject prefab = a10.vehiclePrefab;
+                if (!ReferenceEquals(owner, null))
+                {
+                    if (owner == a10 && prefab != null && ownerPrefab == prefab &&
+                        ownerEquips == a10.allEquipPrefabs && ownerEquips.Count > 0 && prefabContainer != null)
+                        return true;
+
+                    A10EnginePatch.Cleanup();
+                    Cleanup();
+                }
+
+                if (prefab == null || a10.allEquipPrefabs == null || a10.allEquipPrefabs.Count == 0)
+                    return false;
+                foreach (GameObject equip in a10.allEquipPrefabs)
+                    if (equip == null) return false;
+
+                WeaponManager wm = prefab.GetComponent<WeaponManager>();
+                string resBase = wm != null && !string.IsNullOrEmpty(wm.resourcePath)
+                    ? wm.resourcePath : a10.equipsResourcePath;
+                if (string.IsNullOrEmpty(resBase) || CreateDictionary == null) return false;
+
+                ExternalVehicleInfo extInfo = prefab.GetComponent<ExternalVehicleInfo>();
+                owner = a10;
+                ownerPrefab = prefab;
+                ownerEquips = a10.allEquipPrefabs;
+                externalEquips = extInfo != null ? extInfo.allEquipPrefabs : null;
+                // A replacement vehicle can have cached entries from a shared prefab list.
+                CreateDictionary.Invoke(a10, null);
+                A10EnginePatch.EnsureApplied(a10);
+                ApplyUpgrade(a10, extInfo, resBase);
                 return true;
+            }
+            catch
+            {
+                A10EnginePatch.Cleanup();
+                Cleanup();
+                throw;
+            }
+            finally
+            {
+                upgrading = false;
+            }
+        }
 
-            PlayerVehicle a10 = a10Override ?? TryGetA10Vehicle();
-            if (a10 == null || a10.vehiclePrefab == null || a10.allEquipPrefabs == null)
-                return false;
-
-            A10EnginePatch.EnsureApplied(a10);
-
+        private static void ApplyUpgrade(PlayerVehicle a10, ExternalVehicleInfo extInfo, string resBase)
+        {
             EnsureContainer();
-
-            WeaponManager wm = a10.vehiclePrefab.GetComponent<WeaponManager>();
-            ExternalVehicleInfo extInfo = a10.vehiclePrefab.GetComponent<ExternalVehicleInfo>();
-            string resBase = (wm != null && !string.IsNullOrEmpty(wm.resourcePath))
-                ? wm.resourcePath
-                : a10.equipsResourcePath;
 
             // 1. Update existing A-10C+ station clearances (heavy 2,000 lb -> 4,7,11; centerline HP11 GPS;
             //    prevent belly HP 5,6 triple-rack clipping; flexible pod stations; preserve SideARM & CAGM-6)
@@ -182,16 +217,9 @@ namespace A10RealismMod
             //    with extended optical lock range & extra Sniper XR high-magnification zoom step
             added += BuildSniperTgp(a10, extInfo, resBase);
 
-            var createDict = AccessTools.Method(typeof(PlayerVehicle), "CreateEquipDictionary");
-            if (createDict != null)
-            {
-                createDict.Invoke(a10, null);
-            }
-
-            upgraded = true;
+            CreateDictionary.Invoke(a10, null);
             Main.Log("A-10C+ realism expansion ready: added " + added + " stores (" +
                      a10.allEquipPrefabs.Count + " total equips).");
-            return true;
         }
 
         private static void UpdateExistingStations(PlayerVehicle a10)
@@ -220,6 +248,7 @@ namespace A10RealismMod
             HPEquippable eq = go.GetComponent<HPEquippable>();
             if (eq != null)
             {
+                if (!OriginalStations.ContainsKey(eq)) OriginalStations.Add(eq, eq.allowedHardpoints);
                 eq.allowedHardpoints = allowedHps;
             }
         }
@@ -350,7 +379,7 @@ namespace A10RealismMod
                     float[] updated = new float[page.fovs.Length + 1];
                     Array.Copy(page.fovs, updated, page.fovs.Length);
                     updated[page.fovs.Length] = SniperExtraZoomFovDeg;
-                    page.fovs = updated;
+                    SniperZoomOwner.Apply(tgp, page, updated);
                     Main.Log("Added Sniper XR ultra-narrow zoom (" + SniperExtraZoomFovDeg + " deg) to A-10 TargetingMFDPage.");
                 }
             }
@@ -475,20 +504,16 @@ namespace A10RealismMod
 
         private static void RegisterEquip(PlayerVehicle a10, ExternalVehicleInfo extInfo, string resBase, GameObject clone)
         {
-            a10.allEquipPrefabs.Add(clone);
             AddedEquipClones.Add(clone);
-            if (extInfo != null && extInfo.allEquipPrefabs != null && !extInfo.allEquipPrefabs.Contains(clone))
-            {
-                extInfo.allEquipPrefabs.Add(clone);
-            }
+            a10.allEquipPrefabs.Add(clone);
+            if (extInfo != null && externalEquips != ownerEquips)
+                externalEquips?.Add(clone);
 
-            if (!string.IsNullOrEmpty(resBase))
-            {
-                string fullResPath = resBase + "/" + clone.name;
-                VTResources.RegisterOverriddenResource(fullResPath, clone);
-                VTNetworkManager.RegisterOverrideResource(fullResPath, clone);
-                RegisteredResourcePaths.Add(fullResPath);
-            }
+            string fullResPath = resBase + "/" + clone.name;
+            VTResources.RegisterOverriddenResource(fullResPath, clone);
+            LocalPaths.Add(fullResPath);
+            VTNetworkManager.RegisterOverrideResource(fullResPath, clone);
+            NetworkPaths.Add(fullResPath);
         }
 
         private static void EnsureContainer()
@@ -521,9 +546,8 @@ namespace A10RealismMod
             if (campaign == null || !string.Equals(campaign.vehicle, A10VehicleName, StringComparison.OrdinalIgnoreCase))
                 return;
 
-            EnsureA10Upgraded();
-            PlayerVehicle a10 = TryGetA10Vehicle();
-            List<string> extNames = GetAddedEquipNames(a10);
+            if (!EnsureA10Upgraded()) return;
+            List<string> extNames = GetAddedEquipNames(owner);
             if (extNames.Count == 0) return;
 
             if (campaign.startingEquips != null)
@@ -557,9 +581,8 @@ namespace A10RealismMod
             if (save == null || !string.Equals(save.vehicleName, A10VehicleName, StringComparison.OrdinalIgnoreCase))
                 return;
 
-            EnsureA10Upgraded();
-            PlayerVehicle a10 = TryGetA10Vehicle();
-            List<string> extNames = GetAddedEquipNames(a10);
+            if (!EnsureA10Upgraded()) return;
+            List<string> extNames = GetAddedEquipNames(owner);
             if (extNames.Count == 0) return;
 
             if (save.availableWeapons == null)
@@ -569,6 +592,87 @@ namespace A10RealismMod
             {
                 if (!save.availableWeapons.Contains(extNames[i]))
                     save.availableWeapons.Add(extNames[i]);
+            }
+        }
+    }
+
+    internal sealed class SniperZoomOwner : MonoBehaviour
+    {
+        private struct Change
+        {
+            internal TargetingMFDPage Page;
+            internal float[] Original;
+            internal float[] Applied;
+        }
+
+        private static readonly List<SniperZoomOwner> Active = new List<SniperZoomOwner>();
+        private readonly List<Change> changes = new List<Change>();
+        private HPEquipOpticalTargeter equipment;
+
+        // GetComponent can still return a retired owner until the end of the frame.
+        internal static SniperZoomOwner FindOwner(HPEquippable tgp)
+        {
+            foreach (SniperZoomOwner owner in Active)
+                if (owner != null && owner.equipment == tgp) return owner;
+            return null;
+        }
+
+        internal static void Apply(HPEquipOpticalTargeter tgp, TargetingMFDPage page, float[] updated)
+        {
+            SniperZoomOwner owner = FindOwner(tgp);
+            if (owner == null)
+            {
+                owner = tgp.gameObject.AddComponent<SniperZoomOwner>();
+                owner.equipment = tgp;
+                Active.Add(owner);
+            }
+            owner.changes.Add(new Change { Page = page, Original = page.fovs, Applied = updated });
+            page.fovs = updated;
+        }
+
+        internal static void RestoreAll()
+        {
+            for (int i = Active.Count - 1; i >= 0; i--)
+                if (Active[i] != null) Active[i].Restore();
+            Active.Clear();
+        }
+
+        private void Update()
+        {
+            if (equipment == null || !equipment.isActiveAndEnabled || !equipment.isEquipped)
+                Restore();
+        }
+
+        private void OnDisable()
+        {
+            Restore();
+        }
+
+        internal void Restore()
+        {
+            if (changes.Count == 0) return;
+            for (int i = changes.Count - 1; i >= 0; i--)
+            {
+                Change change = changes[i];
+                if (change.Page != null && change.Page.fovs == change.Applied)
+                    change.Page.fovs = change.Original;
+            }
+            changes.Clear();
+            Active.Remove(this);
+            equipment = null;
+            Destroy(this);
+        }
+    }
+
+    [HarmonyPatch(typeof(HPEquippable), nameof(HPEquippable.OnUnequip))]
+    internal static class HPEquippable_OnUnequip_Patch
+    {
+        private static void Postfix(HPEquippable __instance)
+        {
+            if (__instance is HPEquipOpticalTargeter && __instance != null)
+            {
+                SniperZoomOwner owner = SniperZoomOwner.FindOwner(__instance);
+                if (owner != null) owner.Restore();
             }
         }
     }

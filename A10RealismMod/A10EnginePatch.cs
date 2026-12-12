@@ -4,6 +4,25 @@ using UnityEngine;
 
 namespace A10RealismMod
 {
+    // Unity remaps these component references when it clones the prefab, including
+    // inactive aircraft. Each engine keeps its own originals even if reordered.
+    internal sealed class A10EngineState : MonoBehaviour
+    {
+        public A10EnginePatch.EngineBackup[] Engines;
+        public SimpleDrag RootDrag;
+        public float OriginalRootDrag;
+        public AutoPilot PatchedAutoPilot;
+        public bool OriginalEnginesWereNull;
+        public List<ModuleEngine> OriginalAutoPilotEngines;
+        [NonSerialized] public List<ModuleEngine> InstalledAutoPilotEngines;
+
+        private void Awake()
+        {
+            if (PatchedAutoPilot != null && InstalledAutoPilotEngines == null)
+                InstalledAutoPilotEngines = PatchedAutoPilot.engines;
+        }
+    }
+
     /// <summary>
     /// VTOL-scaled TF34-GE-100+ propulsion upgrade for the A-10D Warthog (3421380376):
     /// - Scales twin TF34 static thrust from raw 40.32 kN to 58.0 kN per engine (116.0 kN total, ~1.44x VTOL VR norm)
@@ -14,7 +33,7 @@ namespace A10RealismMod
     ///   go-arounds, valley pullouts, and GAU-8 recoil recovery.
     /// - Slightly refines root fuselage SimpleDrag (0.150 -> 0.145) and medium-altitude atmosCurve.
     /// - Repairs the A-10 prefab's dangling AutoPilot.engines references (leftover AV-42C Kes engines -> A-10 engines).
-    /// Restores original prefab values cleanly on UnLoad().
+    /// Restores owned values on the prefab and its instances on replacement or unload.
     /// </summary>
     internal static class A10EnginePatch
     {
@@ -22,7 +41,8 @@ namespace A10RealismMod
         private const float TargetSpoolRate = 1.25f;
         private const float TargetRootSimpleDrag = 0.145f;
 
-        private struct EngineBackup
+        [Serializable]
+        internal struct EngineBackup
         {
             public ModuleEngine Engine;
             public float MaxThrust;
@@ -33,14 +53,9 @@ namespace A10RealismMod
             public SOCurve AtmosCurve;
         }
 
-        private static bool applied;
+        private static GameObject patchedPrefab;
         private static SOCurve tf34SpeedCurve;
         private static SOCurve tf34AtmosCurve;
-        private static readonly List<EngineBackup> EngineBackups = new List<EngineBackup>();
-        private static SimpleDrag patchedRootDrag;
-        private static float originalRootDrag;
-        private static AutoPilot patchedAutoPilot;
-        private static List<ModuleEngine> originalAutoPilotEngines;
 
         private static AnimationCurve BuildLinearCurve(float[] times, float[] values)
         {
@@ -81,9 +96,10 @@ namespace A10RealismMod
 
         public static void EnsureApplied(PlayerVehicle a10)
         {
-            if (applied || a10 == null || a10.vehiclePrefab == null)
+            if (a10 == null || a10.vehiclePrefab == null || a10.vehiclePrefab == patchedPrefab)
                 return;
 
+            Cleanup();
             GameObject prefab = a10.vehiclePrefab;
             ModuleEngine[] engines = prefab.GetComponentsInChildren<ModuleEngine>(true);
             if (engines == null || engines.Length == 0)
@@ -94,14 +110,15 @@ namespace A10RealismMod
 
             EnsureCurvesCreated();
 
-            EngineBackups.Clear();
-            List<ModuleEngine> ownEngines = new List<ModuleEngine>();
+            A10EngineState state = prefab.AddComponent<A10EngineState>();
+            state.Engines = new EngineBackup[engines.Length];
+            List<ModuleEngine> ownEngines = new List<ModuleEngine>(engines.Length);
             for (int i = 0; i < engines.Length; i++)
             {
                 ModuleEngine eng = engines[i];
                 if (eng == null) continue;
 
-                EngineBackups.Add(new EngineBackup
+                state.Engines[ownEngines.Count] = new EngineBackup
                 {
                     Engine = eng,
                     MaxThrust = eng.maxThrust,
@@ -110,7 +127,7 @@ namespace A10RealismMod
                     SpeedCurve = eng.speedCurve,
                     UseAtmosCurve = eng.useAtmosCurve,
                     AtmosCurve = eng.atmosCurve
-                });
+                };
 
                 eng.maxThrust = TargetMaxThrustKn;
                 eng.spoolRate = TargetSpoolRate;
@@ -121,13 +138,15 @@ namespace A10RealismMod
 
                 ownEngines.Add(eng);
             }
+            if (ownEngines.Count != state.Engines.Length)
+                Array.Resize(ref state.Engines, ownEngines.Count);
 
             // Refine root fuselage SimpleDrag (cloned from pre-v1.13 F/A-26B at 0.150)
             SimpleDrag rootDrag = prefab.GetComponent<SimpleDrag>();
             if (rootDrag != null)
             {
-                patchedRootDrag = rootDrag;
-                originalRootDrag = rootDrag.area;
+                state.RootDrag = rootDrag;
+                state.OriginalRootDrag = rootDrag.area;
                 rootDrag.area = TargetRootSimpleDrag;
             }
 
@@ -151,16 +170,16 @@ namespace A10RealismMod
 
                 if (hasForeignOrNull)
                 {
-                    patchedAutoPilot = ap;
-                    originalAutoPilotEngines = ap.engines != null
-                        ? new List<ModuleEngine>(ap.engines)
-                        : null;
-                    ap.engines = new List<ModuleEngine>(ownEngines);
+                    state.PatchedAutoPilot = ap;
+                    state.OriginalEnginesWereNull = ap.engines == null;
+                    state.OriginalAutoPilotEngines = ap.engines;
+                    state.InstalledAutoPilotEngines = ownEngines;
+                    ap.engines = ownEngines;
                     Main.Log("A10EnginePatch: repaired AutoPilot.engines (" + ownEngines.Count + " A-10D engines bound).");
                 }
             }
 
-            applied = true;
+            patchedPrefab = prefab;
             Main.Log(
                 "A10EnginePatch: applied TF34-100+ propulsion upgrade to " + ownEngines.Count +
                 " engines (maxThrust=" + TargetMaxThrustKn.ToString("F1") + " kN each, spoolRate=" +
@@ -168,47 +187,85 @@ namespace A10RealismMod
                 TargetRootSimpleDrag.ToString("F3") + ").");
         }
 
+        private static bool StillOwnsAutoPilotEngines(A10EngineState state)
+        {
+            if (state.PatchedAutoPilot == null) return false;
+            List<ModuleEngine> current = state.PatchedAutoPilot.engines;
+            if (current == null || current.Count != state.Engines.Length) return false;
+            // An inactive clone may not have run Awake yet. Check the contents too,
+            // since another mod can edit the installed list in place.
+            if (state.InstalledAutoPilotEngines != null && current != state.InstalledAutoPilotEngines)
+                return false;
+            for (int i = 0; i < current.Count; i++)
+                if (current[i] != state.Engines[i].Engine) return false;
+            return true;
+        }
+
+        private static void Restore(A10EngineState state)
+        {
+            foreach (EngineBackup b in state.Engines)
+            {
+                ModuleEngine eng = b.Engine;
+                if (eng == null) continue;
+                if (eng.maxThrust == TargetMaxThrustKn) eng.maxThrust = b.MaxThrust;
+                if (eng.spoolRate == TargetSpoolRate) eng.spoolRate = b.SpoolRate;
+                if (tf34SpeedCurve != null && eng.speedCurve == tf34SpeedCurve)
+                {
+                    eng.speedCurve = b.SpeedCurve;
+                    if (eng.useSpeedCurve) eng.useSpeedCurve = b.UseSpeedCurve;
+                }
+                if (tf34AtmosCurve != null && eng.atmosCurve == tf34AtmosCurve)
+                {
+                    eng.atmosCurve = b.AtmosCurve;
+                    if (eng.useAtmosCurve) eng.useAtmosCurve = b.UseAtmosCurve;
+                }
+            }
+
+            if (state.RootDrag != null && state.RootDrag.area == TargetRootSimpleDrag)
+                state.RootDrag.area = state.OriginalRootDrag;
+            if (StillOwnsAutoPilotEngines(state))
+                state.PatchedAutoPilot.engines = state.OriginalEnginesWereNull ? null : state.OriginalAutoPilotEngines;
+        }
+
+        private static void ReleaseCurve(SOCurve curve, ModuleEngine[] engines)
+        {
+            if (curve == null) return;
+            foreach (ModuleEngine eng in engines)
+            {
+                if (eng != null && (eng.speedCurve == curve || eng.atmosCurve == curve))
+                {
+                    // A separately cloned child or another consumer still uses it.
+                    // Let Unity reclaim it once the last reference goes away.
+                    curve.hideFlags &= ~HideFlags.DontUnloadUnusedAsset;
+                    return;
+                }
+            }
+            UnityEngine.Object.Destroy(curve);
+        }
+
         public static void Cleanup()
         {
-            for (int i = 0; i < EngineBackups.Count; i++)
-            {
-                EngineBackup b = EngineBackups[i];
-                if (b.Engine == null) continue;
-                b.Engine.maxThrust = b.MaxThrust;
-                b.Engine.spoolRate = b.SpoolRate;
-                b.Engine.useSpeedCurve = b.UseSpeedCurve;
-                b.Engine.speedCurve = b.SpeedCurve;
-                b.Engine.useAtmosCurve = b.UseAtmosCurve;
-                b.Engine.atmosCurve = b.AtmosCurve;
-            }
-            EngineBackups.Clear();
+            if (ReferenceEquals(patchedPrefab, null) && tf34SpeedCurve == null && tf34AtmosCurve == null)
+                return;
 
-            if (patchedRootDrag != null)
+            foreach (A10EngineState state in Resources.FindObjectsOfTypeAll<A10EngineState>())
             {
-                patchedRootDrag.area = originalRootDrag;
-                patchedRootDrag = null;
+                if (state == null || state.Engines == null) continue;
+                Restore(state);
+                // Destroy is deferred. Don't pass rollback data on to a same-frame clone.
+                state.Engines = null;
+                state.RootDrag = null;
+                state.PatchedAutoPilot = null;
+                state.OriginalAutoPilotEngines = null;
+                UnityEngine.Object.Destroy(state);
             }
+            patchedPrefab = null;
 
-            if (patchedAutoPilot != null)
-            {
-                patchedAutoPilot.engines = originalAutoPilotEngines;
-                patchedAutoPilot = null;
-                originalAutoPilotEngines = null;
-            }
-
-            if (tf34SpeedCurve != null)
-            {
-                UnityEngine.Object.Destroy(tf34SpeedCurve);
-                tf34SpeedCurve = null;
-            }
-
-            if (tf34AtmosCurve != null)
-            {
-                UnityEngine.Object.Destroy(tf34AtmosCurve);
-                tf34AtmosCurve = null;
-            }
-
-            applied = false;
+            ModuleEngine[] engines = Resources.FindObjectsOfTypeAll<ModuleEngine>();
+            ReleaseCurve(tf34SpeedCurve, engines);
+            ReleaseCurve(tf34AtmosCurve, engines);
+            tf34SpeedCurve = null;
+            tf34AtmosCurve = null;
         }
     }
 }
