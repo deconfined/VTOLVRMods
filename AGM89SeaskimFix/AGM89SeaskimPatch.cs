@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
 
@@ -41,29 +41,74 @@ namespace AGM89SeaskimFix
     /// </summary>
     internal static class AGM89SeaskimLogic
     {
-        private static readonly AccessTools.FieldRef<AntiShipGuidance, bool> DeployClearanceCompleteRef =
-            AccessTools.FieldRefAccess<AntiShipGuidance, bool>("deployClearanceComplete");
-
-        private static readonly AccessTools.FieldRef<AntiShipGuidance, bool> WaypointCompleteRef =
-            AccessTools.FieldRefAccess<AntiShipGuidance, bool>("waypointRoutineComplete");
-
-        private static readonly AccessTools.FieldRef<AntiShipGuidance, bool> IsSearchingRef =
-            AccessTools.FieldRefAccess<AntiShipGuidance, bool>("isSearching");
-
-        private static readonly AccessTools.FieldRef<AntiShipGuidance, bool> FoundIncomingRef =
-            AccessTools.FieldRefAccess<AntiShipGuidance, bool>("foundIncomingMissile");
-
-        private static readonly AccessTools.FieldRef<AntiShipGuidance, float> NoiseRandRef =
-            AccessTools.FieldRefAccess<AntiShipGuidance, float>("noiseRand");
-
-        private static readonly AccessTools.FieldRef<AntiShipGuidance, float> OriginalSteerMultRef =
-            AccessTools.FieldRefAccess<AntiShipGuidance, float>("originalSteerMult");
-
-        private static readonly AccessTools.FieldRef<AntiShipGuidance, Actor> TargetActorRef =
-            AccessTools.FieldRefAccess<AntiShipGuidance, Actor>("targetActor");
-
-        private struct FlightState
+        // Resolve as a unit on first use. Cleanup never needs to initialize Harmony.
+        private static class Fields
         {
+            internal static readonly AccessTools.FieldRef<AntiShipGuidance, bool> DeployClearanceComplete;
+            internal static readonly AccessTools.FieldRef<AntiShipGuidance, bool> WaypointComplete;
+            internal static readonly AccessTools.FieldRef<AntiShipGuidance, bool> IsSearching;
+            internal static readonly AccessTools.FieldRef<AntiShipGuidance, bool> FoundIncoming;
+            internal static readonly AccessTools.FieldRef<AntiShipGuidance, float> NoiseRand;
+            internal static readonly AccessTools.FieldRef<AntiShipGuidance, float> OriginalSteerMult;
+            internal static readonly AccessTools.FieldRef<AntiShipGuidance, Actor> TargetActor;
+            internal static readonly bool Available;
+
+            static Fields()
+            {
+                try
+                {
+                    DeployClearanceComplete = Bind<bool>("deployClearanceComplete");
+                    WaypointComplete = Bind<bool>("waypointRoutineComplete");
+                    IsSearching = Bind<bool>("isSearching");
+                    FoundIncoming = Bind<bool>("foundIncomingMissile");
+                    NoiseRand = Bind<float>("noiseRand");
+                    OriginalSteerMult = Bind<float>("originalSteerMult");
+                    TargetActor = Bind<Actor>("targetActor");
+                    Available = true;
+                }
+                catch (Exception ex)
+                {
+                    Main.LogWarn("Patch disabled: could not bind AntiShipGuidance fields. " + ex);
+                }
+            }
+
+            private static AccessTools.FieldRef<AntiShipGuidance, T> Bind<T>(string name)
+            {
+                return AccessTools.FieldRefAccess<AntiShipGuidance, T>(name)
+                    ?? throw new MissingFieldException(typeof(AntiShipGuidance).FullName, name);
+            }
+        }
+
+        private sealed class FlightState
+        {
+            // Reference identity survives instance ID reuse; missed disables don't retain owners.
+            private static ConditionalWeakTable<object, FlightState> states =
+                new ConditionalWeakTable<object, FlightState>();
+
+            internal static FlightState For(object owner)
+            {
+                if (!states.TryGetValue(owner, out FlightState state))
+                {
+                    state = new FlightState();
+                    states.Add(owner, state);
+                }
+                return state;
+            }
+
+            internal static FlightState Release(object owner)
+            {
+                if (!states.TryGetValue(owner, out FlightState state))
+                    return null;
+
+                states.Remove(owner);
+                return state;
+            }
+
+            internal static void Clear()
+            {
+                states = new ConditionalWeakTable<object, FlightState>();
+            }
+
             public bool loggedEntry;
             public bool breakingOut;
             public float lastAlt;
@@ -73,21 +118,18 @@ namespace AGM89SeaskimFix
             public string lastPhase;
         }
 
-        private static readonly Dictionary<int, FlightState> States = new Dictionary<int, FlightState>();
-
         internal static void Cleanup()
         {
-            States.Clear();
+            FlightState.Clear();
         }
 
         internal static void OnBeginGuidancePostfix(AntiShipGuidance asg)
         {
-            if (asg == null || asg.terminalBehavior != AntiShipGuidance.ASMTerminalBehaviors.SSEvasive)
+            if (asg == null || asg.terminalBehavior != AntiShipGuidance.ASMTerminalBehaviors.SSEvasive ||
+                !Fields.Available)
                 return;
 
-            if (States.Count > 128)
-                States.Clear();
-            States.Remove(asg.GetInstanceID());
+            FlightState.Release(asg);
 
             // Upgrade radar acquisition envelope so moving warships are acquired early (7.5-10 km)
             // instead of diving steeply down to 3 km in isSearching=true before committing.
@@ -113,19 +155,14 @@ namespace AGM89SeaskimFix
         internal static void OnDisablePrefix(AntiShipGuidance asg)
         {
             if (asg == null) return;
-            int id = asg.GetInstanceID();
-            FlightState st;
-            if (States.TryGetValue(id, out st))
+            FlightState st = FlightState.Release(asg);
+            if (st != null && st.loggedEntry)
             {
-                if (st.loggedEntry)
-                {
-                    Main.Log("SSEvasive ended [" + st.lastPhase +
-                             "]: alt=" + st.lastAlt.ToString("F1") +
-                             "m, vy=" + st.lastVy.ToString("F1") +
-                             "m/s, spd=" + st.lastSpeed.ToString("F0") +
-                             "m/s, dist=" + st.lastHorizDist.ToString("F0") + "m.");
-                }
-                States.Remove(id);
+                Main.Log("SSEvasive ended [" + st.lastPhase +
+                         "]: alt=" + st.lastAlt.ToString("F1") +
+                         "m, vy=" + st.lastVy.ToString("F1") +
+                         "m/s, spd=" + st.lastSpeed.ToString("F0") +
+                         "m/s, dist=" + st.lastHorizDist.ToString("F0") + "m.");
             }
         }
 
@@ -133,7 +170,7 @@ namespace AGM89SeaskimFix
         {
             if (asg == null || !asg.enabled || !asg.gameObject.activeInHierarchy)
                 return;
-            if (asg.terminalBehavior != AntiShipGuidance.ASMTerminalBehaviors.SSEvasive)
+            if (asg.terminalBehavior != AntiShipGuidance.ASMTerminalBehaviors.SSEvasive || !Fields.Available)
                 return;
 
             Missile m = asg.missile;
@@ -163,17 +200,17 @@ namespace AGM89SeaskimFix
             // Phase 0: Pre-terminal flight (waypoint route & radar target acquisition).
             // Protect against vanilla NewWaypointRoutine diving at -60 deg (-286 m/s) toward the
             // sea-level GPS endpoint before TargetAcquireRoutine locks onto the ship.
-            bool waypointDone = WaypointCompleteRef(asg);
-            bool isSearching = IsSearchingRef(asg);
+            bool waypointDone = Fields.WaypointComplete(asg);
+            bool isSearching = Fields.IsSearching(asg);
             if (!waypointDone || isSearching)
             {
-                if (!DeployClearanceCompleteRef(asg))
+                if (!Fields.DeployClearanceComplete(asg))
                     return;
 
                 // Restore steer authority once radar search starts so pull-out / descent has full torque
                 if (isSearching)
                 {
-                    float origSteerPre = OriginalSteerMultRef(asg);
+                    float origSteerPre = Fields.OriginalSteerMult(asg);
                     if (origSteerPre > m.steerMult)
                         m.steerMult = origSteerPre;
                 }
@@ -202,7 +239,7 @@ namespace AGM89SeaskimFix
             }
 
             // Restore full terminal steering authority (DeployClearanceRoutine halved steerMult to 4.0)
-            float origSteer = OriginalSteerMultRef(asg);
+            float origSteer = Fields.OriginalSteerMult(asg);
             if (origSteer > m.steerMult)
             {
                 m.steerMult = origSteer;
@@ -212,7 +249,7 @@ namespace AGM89SeaskimFix
             // lead bug in TargetAcquireRoutine can never teleport the aimpoint when abeam a ship.
             Vector3 tgtPos;
             Vector3 tgtVel;
-            Actor tgtActor = TargetActorRef(asg);
+            Actor tgtActor = Fields.TargetActor(asg);
             if (tgtActor != null && tgtActor.alive)
             {
                 tgtPos = tgtActor.position;
@@ -247,9 +284,7 @@ namespace AGM89SeaskimFix
 
             float headingDot = Vector3.Dot(velHorizDir, fwdHoriz);
 
-            int id = asg.GetInstanceID();
-            FlightState st;
-            States.TryGetValue(id, out st);
+            FlightState st = FlightState.For(asg);
             if (!st.loggedEntry)
             {
                 st.loggedEntry = true;
@@ -275,7 +310,6 @@ namespace AGM89SeaskimFix
                 st.lastSpeed = speed;
                 st.lastHorizDist = horizDist;
                 st.lastPhase = directHighDive ? "HighDiveImpact" : "FinalImpact";
-                States[id] = st;
 
                 float tti = Mathf.Clamp(rawHorizDist / Mathf.Max(speed, 60f), 0.05f, 4.5f);
                 Vector3 impactPt = tgtPos + tgtVel * tti;
@@ -325,14 +359,13 @@ namespace AGM89SeaskimFix
                 st.lastSpeed = speed;
                 st.lastHorizDist = horizDist;
                 st.lastPhase = "AntiOrbitBreakout";
-                States[id] = st;
 
                 guidedPt = ComputeGuidedPointFromAeroAccel(pos, velDir, velHorizDir, aVertAero, aLatAero);
                 return;
             }
 
             // 3. Determine sea-skimming target altitude
-            bool rwrThreat = FoundIncomingRef(asg) ||
+            bool rwrThreat = Fields.FoundIncoming(asg) ||
                              (asg.rwr != null && asg.rwr.missileDetected) ||
                              (asg.mRWR != null && (asg.mRWR.isLocked || asg.mRWR.isMissileLocked));
             bool evasiveTriggered = (horizDist < asg.evasiveRadius) || rwrThreat;
@@ -377,7 +410,7 @@ namespace AGM89SeaskimFix
             Vector3 desiredHorizDir = fwdHoriz;
             if (evasiveTriggered && horizDist > 800f && headingDot > 0.70f && alt < 55.0f && alt >= 12.0f && vy > -6.0f)
             {
-                float phase = (NoiseRandRef(asg) + Time.time * asg.evasiveRate) * Mathf.PI;
+                float phase = (Fields.NoiseRand(asg) + Time.time * asg.evasiveRate) * Mathf.PI;
                 float weave = Mathf.Sin(phase) * Mathf.Clamp(asg.evasiveMagnitude, 0.0f, 1.3f);
 
                 float altSafe = Mathf.InverseLerp(11.5f, targetAlt - 1.0f, alt);
@@ -410,7 +443,6 @@ namespace AGM89SeaskimFix
             st.lastSpeed = speed;
             st.lastHorizDist = horizDist;
             st.lastPhase = phaseName;
-            States[id] = st;
 
             guidedPt = ComputeGuidedPointFromAeroAccel(pos, velDir, velHorizDir, aVertAeroCmd, aLatAeroCmd);
         }
