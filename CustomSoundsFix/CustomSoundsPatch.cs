@@ -1,11 +1,25 @@
 using System;
 using System.Collections;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
 
 namespace CustomSoundsFix
 {
+    internal static class AudioSelection
+    {
+        // Start can copy the stock lock clip to the loop. A different live clip belongs
+        // to another patch and takes precedence over our pack fix.
+        internal static T ChooseClip<T>(T original, T current, T custom, T stockLock = null) where T : class
+        {
+            if (current != null && current != original && current != stockLock)
+                return current;
+
+            return custom ?? current ?? original ?? stockLock;
+        }
+    }
+
     /// <summary>
     /// Pure-runtime reflection fix for CheeseMods.CustomSounds (3311941009) — zero compile-time
     /// dependency on CustomSounds.dll, zero copied code or audio assets:
@@ -20,72 +34,123 @@ namespace CustomSoundsFix
     /// </summary>
     internal static class CustomSoundsFixLogic
     {
-        private static bool reflectionResolved;
-        private static FieldInfo mainInstanceField;
-        private static FieldInfo bettyVoicesField;
-        private static FieldInfo currentBettyField;
-        private static FieldInfo bettysListField;
-        private static FieldInfo bettyNameField;
-        private static FieldInfo bettyLockBlipField;
+        private static readonly System.Random random = new System.Random();
+        private static SoundFields fields;
+        private static bool warnedMissingField;
+        private static ConditionalWeakTable<DashRWR, OriginalAudio> originals;
+
+        private sealed class OriginalAudio
+        {
+            internal AudioClip Lock;
+            internal AudioSource Source;
+            internal AudioClip Loop;
+        }
+
+        // Reflection returns object, bypassing Unity's destroyed-object check.
+        private static T Live<T>(T value) where T : class
+        {
+            return value is UnityEngine.Object unityObject && unityObject == null ? null : value;
+        }
+
+        private sealed class SoundFields
+        {
+            private readonly FieldInfo instance;
+            private readonly FieldInfo voices;
+            internal readonly FieldInfo Current;
+            internal readonly FieldInfo Bettys;
+            internal readonly FieldInfo Name;
+            internal readonly FieldInfo LockBlip;
+
+            internal SoundFields(Type main, Type customBetty, Type betty)
+            {
+                const BindingFlags any = BindingFlags.Public | BindingFlags.NonPublic;
+                const BindingFlags member = any | BindingFlags.Instance;
+                instance = main.GetField("instance", any | BindingFlags.Static);
+                voices = main.GetField("bettyVoices", member);
+                Current = customBetty.GetField("currentBetty", member);
+                Bettys = customBetty.GetField("bettys", member);
+                Name = betty.GetField("name", member);
+                LockBlip = betty.GetField("lockBlip", member);
+            }
+
+            internal object GetVoices()
+            {
+                if (instance == null || voices == null || Current == null || Bettys == null)
+                {
+                    WarnMissing(instance == null ? "Main.instance" :
+                        voices == null ? "Main.bettyVoices" :
+                        Current == null ? "CustomBetty.currentBetty" : "CustomBetty.bettys");
+                    return null;
+                }
+
+                object main = Live(instance.GetValue(null));
+                return main == null ? null : Live(voices.GetValue(main));
+            }
+        }
 
         internal static void ResetCache()
         {
-            reflectionResolved = false;
-            mainInstanceField = null;
-            bettyVoicesField = null;
-            currentBettyField = null;
-            bettysListField = null;
-            bettyNameField = null;
-            bettyLockBlipField = null;
+            fields = null;
+            warnedMissingField = false;
+            originals = null;
         }
 
-        private static bool TryResolveCustomSoundsTypes()
+        private static void WarnMissing(string key)
         {
-            if (reflectionResolved)
-                return mainInstanceField != null && bettyVoicesField != null &&
-                       currentBettyField != null && bettysListField != null;
+            if (warnedMissingField)
+                return;
 
-            Type mainType = null;
+            warnedMissingField = true;
+            Main.LogWarn("CustomSounds is missing a required type or field: " + key + ".");
+        }
+
+        private static object ResolveVoices()
+        {
+            object voices = fields?.LockBlip != null ? fields.GetVoices() : null;
+            if (voices != null)
+                return voices;
+
+            // A reload can leave the old assembly in Mono with a destroyed singleton.
+            // Only cache a live match; a partial or not-yet-initialized load must retry.
+            fields = null;
+            object voicesOnly = null;
             Assembly[] loaded = AppDomain.CurrentDomain.GetAssemblies();
-            for (int i = 0; i < loaded.Length; i++)
+            for (int i = loaded.Length - 1; i >= 0; i--)
             {
-                Assembly asm = loaded[i];
-                if (asm == null)
+                Type main = loaded[i].GetType("CheeseMods.CustomSounds.Main", false);
+                if (main == null)
                     continue;
 
-                mainType = asm.GetType("CheeseMods.CustomSounds.Main", false);
-                if (mainType != null)
-                    break;
+                Type customBetty = loaded[i].GetType("CheeseMods.CustomSounds.CustomBetty", false);
+                Type betty = customBetty?.GetNestedType("Betty", BindingFlags.Public | BindingFlags.NonPublic);
+                if (betty == null)
+                {
+                    WarnMissing(customBetty == null ? "CustomBetty" : "CustomBetty.Betty");
+                    continue;
+                }
+
+                var candidate = new SoundFields(main, customBetty, betty);
+                voices = candidate.GetVoices();
+                if (voices == null)
+                    continue;
+
+                if (candidate.LockBlip == null)
+                {
+                    WarnMissing("Betty.lockBlip");
+                    // Keep voice selection working, but prefer a complete binding on reload.
+                    if (voicesOnly == null)
+                    {
+                        fields = candidate;
+                        voicesOnly = voices;
+                    }
+                    continue;
+                }
+
+                fields = candidate;
+                return voices;
             }
 
-            if (mainType == null)
-                return false; // CustomSounds not loaded yet (or not installed)
-
-            Type customBettyType = mainType.Assembly.GetType("CheeseMods.CustomSounds.CustomBetty", false);
-            Type bettyType = customBettyType != null
-                ? customBettyType.GetNestedType("Betty", BindingFlags.Public | BindingFlags.NonPublic)
-                : null;
-
-            if (customBettyType == null || bettyType == null)
-            {
-                reflectionResolved = true;
-                Main.LogWarn("Found CustomSounds assembly, but CustomBetty/Betty types were missing.");
-                return false;
-            }
-
-            const BindingFlags anyInstance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
-            const BindingFlags anyStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
-
-            mainInstanceField = mainType.GetField("instance", anyStatic);
-            bettyVoicesField = mainType.GetField("bettyVoices", anyInstance);
-            currentBettyField = customBettyType.GetField("currentBetty", anyInstance);
-            bettysListField = customBettyType.GetField("bettys", anyInstance);
-            bettyNameField = bettyType.GetField("name", anyInstance);
-            bettyLockBlipField = bettyType.GetField("lockBlip", anyInstance);
-
-            reflectionResolved = true;
-            return mainInstanceField != null && bettyVoicesField != null &&
-                   currentBettyField != null && bettysListField != null;
+            return voicesOnly;
         }
 
         /// <summary>
@@ -96,32 +161,33 @@ namespace CustomSoundsFix
         {
             try
             {
-                if (!TryResolveCustomSoundsTypes())
-                    return null;
-
-                object csMain = mainInstanceField.GetValue(null);
-                if (csMain == null)
-                    return null;
-
-                object bettyVoices = bettyVoicesField.GetValue(csMain);
+                object bettyVoices = ResolveVoices();
                 if (bettyVoices == null)
                     return null;
 
-                object current = currentBettyField.GetValue(bettyVoices);
+                object current = Live(fields.Current.GetValue(bettyVoices));
                 if (current != null)
                     return current;
 
-                IList bettys = bettysListField.GetValue(bettyVoices) as IList;
-                if (bettys == null || bettys.Count == 0)
+                IList bettys = fields.Bettys.GetValue(bettyVoices) as IList;
+                if (bettys == null)
                     return null;
 
-                int idx = UnityEngine.Random.Range(0, bettys.Count);
-                object chosen = bettys[idx];
+                // Sample only live packs, without changing Unity's shared random stream.
+                object chosen = null;
+                int count = 0;
+                for (int i = 0; i < bettys.Count; i++)
+                {
+                    object pack = Live(bettys[i]);
+                    if (pack != null && random.Next(++count) == 0)
+                        chosen = pack;
+                }
+
                 if (chosen == null)
                     return null;
 
-                currentBettyField.SetValue(bettyVoices, chosen);
-                string packName = bettyNameField != null ? (bettyNameField.GetValue(chosen) as string) : null;
+                fields.Current.SetValue(bettyVoices, chosen);
+                string packName = fields.Name?.GetValue(chosen) as string;
                 Main.Log("Auto-selected Betty voice pack '" + (packName ?? "<unnamed>") +
                          "' (fixes null currentBetty on first launch / Multiplayer).");
                 return chosen;
@@ -133,42 +199,53 @@ namespace CustomSoundsFix
             }
         }
 
-        /// <summary>
-        /// Fixes CustomSounds' Patch_DashRWR_Start typo where `betty.irMissileIncoming != null`
-        /// was checked instead of `betty.lockBlip != null`.
-        /// </summary>
-        internal static void ApplyMissingRwrLockBlip(DashRWR rwr)
+        internal static void RememberAudio(DashRWR rwr)
         {
             if (rwr == null)
                 return;
 
+            // HarmonyX on VTOL's Mono cannot emit ref/out __state. Weak keys isolate
+            // overlapping starts and don't root a component if Start throws.
+            if (originals == null)
+                originals = new ConditionalWeakTable<DashRWR, OriginalAudio>();
+
+            OriginalAudio original = originals.GetOrCreateValue(rwr);
+            original.Lock = rwr.lockBlip;
+            original.Source = rwr.loopLockAudioSource;
+            original.Loop = original.Source != null ? original.Source.clip : null;
+        }
+
+        internal static void ApplyMissingRwrLockBlip(DashRWR rwr)
+        {
+            if (rwr == null || originals == null || !originals.TryGetValue(rwr, out OriginalAudio original))
+                return;
+
+            originals.Remove(rwr);
+
             try
             {
                 object current = EnsureCurrentBettySelected();
-                if (current == null || bettyLockBlipField == null)
+                if (current == null)
                     return;
 
-                AudioClip customLockBlip = bettyLockBlipField.GetValue(current) as AudioClip;
-                if (customLockBlip == null)
+                AudioClip custom = Live(fields.LockBlip?.GetValue(current) as AudioClip);
+                AudioClip stock = Live(original.Lock);
+                AudioClip clip = AudioSelection.ChooseClip(stock, Live(rwr.lockBlip), custom);
+                if (clip != null && rwr.lockBlip != clip)
+                    rwr.lockBlip = clip;
+
+                if (rwr.loopLockAudioSource == null && original.Source != null)
+                    rwr.loopLockAudioSource = original.Source;
+
+                AudioSource source = rwr.loopLockAudioSource;
+                if (source == null)
                     return;
 
-                bool updated = false;
-                if (rwr.lockBlip != customLockBlip)
-                {
-                    rwr.lockBlip = customLockBlip;
-                    updated = true;
-                }
-
-                if (rwr.loopLockAudioSource != null && rwr.loopLockAudioSource.clip != customLockBlip)
-                {
-                    rwr.loopLockAudioSource.clip = customLockBlip;
-                    updated = true;
-                }
-
-                if (updated)
-                {
-                    Main.Log("Applied custom RWR lockBlip ('" + customLockBlip.name + "') to DashRWR on '" + rwr.gameObject.name + "'.");
-                }
+                AudioClip loop = Live(source.clip);
+                AudioClip replacement = AudioSelection.ChooseClip(Live(original.Loop), loop,
+                    custom != null ? clip : null, stock);
+                if (replacement != null && loop != replacement)
+                    source.clip = replacement;
             }
             catch (Exception ex)
             {
@@ -191,8 +268,9 @@ namespace CustomSoundsFix
     internal static class Patch_DashRWR_EnsureBettyAndLockBlip
     {
         [HarmonyPriority(Priority.First)]
-        private static void Prefix()
+        private static void Prefix(DashRWR __instance)
         {
+            CustomSoundsFixLogic.RememberAudio(__instance);
             CustomSoundsFixLogic.EnsureCurrentBettySelected();
         }
 
