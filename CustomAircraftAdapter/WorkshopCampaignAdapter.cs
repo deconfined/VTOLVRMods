@@ -15,18 +15,16 @@ namespace CustomAircraftAdapter
     {
         private struct AdaptedCampaignMeta
         {
+            public LODCampaignInfo Lod;
             public string FilePath;
-            public AircraftProfile Profile;
+            public Dictionary<string, string> StandaloneFiles;
         }
 
         private static readonly FieldInfo CustomCampaignsLodField =
             AccessTools.Field(typeof(VTResources), "customCampaignsLOD");
 
-        private static readonly Dictionary<string, AdaptedCampaignMeta> AdaptedCampaigns =
-            new Dictionary<string, AdaptedCampaignMeta>(StringComparer.OrdinalIgnoreCase);
-
-        private static readonly Dictionary<string, Dictionary<string, string>> StandaloneScenarioFilesByVehicle =
-            new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<AircraftProfile, Dictionary<string, AdaptedCampaignMeta>> AdaptedCampaigns =
+            new Dictionary<AircraftProfile, Dictionary<string, AdaptedCampaignMeta>>();
 
         private static readonly HashSet<string> LoggedVehicles =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -35,29 +33,36 @@ namespace CustomAircraftAdapter
 
         public static void Cleanup()
         {
-            try
-            {
-                var dict = GetCustomCampaignsDict();
-                if (dict != null)
-                {
-                    var toRemove = new List<string>();
-                    foreach (string key in dict.Keys)
-                    {
-                        if (LegacyAircraftFix.FindProfileByCampaignId(key) != null)
-                            toRemove.Add(key);
-                    }
-                    for (int i = 0; i < toRemove.Count; i++)
-                        dict.Remove(toRemove[i]);
-                }
-            }
-            catch
-            {
-            }
-
-            AdaptedCampaigns.Clear();
-            StandaloneScenarioFilesByVehicle.Clear();
+            RemoveRegistrations(GetCustomCampaignsDict());
             LoggedVehicles.Clear();
             loggedMissingWorkshopDir = false;
+        }
+
+        private static void RemoveRegistrations(
+            Dictionary<string, LODCampaignInfo> customCampaigns,
+            AircraftProfile onlyProfile = null)
+        {
+            if (customCampaigns != null)
+            {
+                foreach (var registrations in AdaptedCampaigns)
+                {
+                    if (onlyProfile != null && registrations.Key != onlyProfile)
+                        continue;
+
+                    // The game or another mod may have reused an ID since our last scan.
+                    foreach (var entry in registrations.Value)
+                    {
+                        if (customCampaigns.TryGetValue(entry.Key, out var current) &&
+                            ReferenceEquals(current, entry.Value.Lod))
+                            customCampaigns.Remove(entry.Key);
+                    }
+                }
+            }
+
+            if (onlyProfile == null)
+                AdaptedCampaigns.Clear();
+            else
+                AdaptedCampaigns.Remove(onlyProfile);
         }
 
         internal static Dictionary<string, LODCampaignInfo> GetCustomCampaignsDict()
@@ -108,19 +113,22 @@ namespace CustomAircraftAdapter
             return ConfigNode.LoadFromFile(filePath, true);
         }
 
-        public static void RegisterAdaptedWorkshopCampaigns()
+        private static ConfigNode ReadAdaptableConfig(string path, AircraftProfile profile, out bool multiplayer)
         {
-            List<AircraftProfile> loadedProfiles = LegacyAircraftFix.GetLoadedSupportedProfiles();
-            if (loadedProfiles.Count == 0)
-                return;
+            multiplayer = false;
+            ConfigNode node = ReadConfig(path);
+            if (node == null)
+                return null;
 
-            var customCampaigns = GetCustomCampaignsDict();
-            if (customCampaigns == null)
-            {
-                Main.LogWarn("Could not access VTResources.customCampaignsLOD.");
-                return;
-            }
+            ConfigNodeUtils.TryParseValue(node, "multiplayer", ref multiplayer);
+            if (multiplayer || string.Equals(node.GetValue("vehicle"), profile.VehicleName, StringComparison.OrdinalIgnoreCase))
+                return null;
 
+            return node;
+        }
+
+        private static string[] GetWorkshopItemDirs()
+        {
             string wsDir = GetWorkshopContentDir();
             if (string.IsNullOrEmpty(wsDir))
             {
@@ -129,26 +137,75 @@ namespace CustomAircraftAdapter
                     Main.LogWarn("VTOL VR Steam Workshop folder (667970) not found.");
                     loggedMissingWorkshopDir = true;
                 }
-                return;
+                return null;
             }
+            return Directory.GetDirectories(wsDir);
+        }
 
-            string[] itemDirs = Directory.GetDirectories(wsDir);
-            for (int p = 0; p < loadedProfiles.Count; p++)
+        public static void RegisterAdaptedWorkshopCampaigns()
+        {
+            RegisterAdaptedWorkshopCampaigns(repairVehicles: true);
+        }
+
+        internal static void RegisterAdaptedWorkshopCampaigns(bool repairVehicles)
+        {
+            if (Main.Instance == null)
+                return;
+
+            // Awake may run before the first LOD load, or after it on a mod reload.
+            var customCampaigns = GetCustomCampaignsDict();
+            RemoveRegistrations(customCampaigns);
+            if (customCampaigns == null)
+                return;
+
+            string[] itemDirs = null;
+            foreach (var profile in LegacyAircraftFix.SupportedAircraft)
             {
-                RegisterForProfile(loadedProfiles[p], customCampaigns, itemDirs);
+                PlayerVehicle pv = LegacyAircraftFix.FindPlayerVehicleQuiet(profile.VehicleName);
+                if (pv == null)
+                    continue;
+
+                if (itemDirs == null)
+                {
+                    itemDirs = GetWorkshopItemDirs();
+                    if (itemDirs == null)
+                        return;
+                }
+                if (repairVehicles)
+                    LegacyAircraftFix.RepairExternalVehicle(pv);
+                RegisterForProfile(profile, pv, customCampaigns, itemDirs);
+            }
+        }
+
+        internal static void OnVehicleReady(PlayerVehicle pv)
+        {
+            if (pv == null || Main.Instance == null)
+                return;
+
+            foreach (var profile in LegacyAircraftFix.SupportedAircraft)
+            {
+                if (!string.Equals(profile.VehicleName, pv.vehicleName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                // Setup may finish before the vehicle is visible in GetPlayerVehicleList.
+                var customCampaigns = GetCustomCampaignsDict();
+                RemoveRegistrations(customCampaigns, profile);
+                if (customCampaigns == null)
+                    return;
+
+                var itemDirs = GetWorkshopItemDirs();
+                if (itemDirs != null)
+                    RegisterForProfile(profile, pv, customCampaigns, itemDirs);
+                return;
             }
         }
 
         private static void RegisterForProfile(
             AircraftProfile profile,
+            PlayerVehicle pv,
             Dictionary<string, LODCampaignInfo> customCampaigns,
             string[] itemDirs)
         {
-            PlayerVehicle pv = LegacyAircraftFix.FindPlayerVehicleQuiet(profile.VehicleName);
-            if (pv == null)
-                return;
-
-            LegacyAircraftFix.RepairExternalVehicle(pv);
 
             List<string> equipNames = GetVehicleEquipNames(pv);
             if (equipNames.Count == 0)
@@ -157,12 +214,9 @@ namespace CustomAircraftAdapter
             string equipsStr = ConfigNodeUtils.WriteList(equipNames);
             var standaloneLodScenarios = new List<LODScenarioInfo>();
 
-            Dictionary<string, string> standaloneFiles;
-            if (!StandaloneScenarioFilesByVehicle.TryGetValue(profile.VehicleName, out standaloneFiles))
-            {
-                standaloneFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                StandaloneScenarioFilesByVehicle[profile.VehicleName] = standaloneFiles;
-            }
+            var standaloneFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var registrations = new Dictionary<string, AdaptedCampaignMeta>(customCampaigns.Comparer);
+            bool canAddStandalone = !customCampaigns.ContainsKey(profile.StandaloneCampaignId);
 
             bool firstLog = !LoggedVehicles.Contains(profile.VehicleName);
             int addedCampaigns = 0;
@@ -178,14 +232,14 @@ namespace CustomAircraftAdapter
                     string vtcPath = FindTopLevelCampaignFile(itemDir);
                     if (!string.IsNullOrEmpty(vtcPath))
                     {
-                        ConfigNode node = ReadConfig(vtcPath);
-                        if (node == null) continue;
+                        string newId = profile.CampaignPrefix + wsId;
+                        if (customCampaigns.ContainsKey(newId))
+                            continue;
 
-                        bool isMp = false;
-                        ConfigNodeUtils.TryParseValue(node, "multiplayer", ref isMp);
-                        if (isMp)
+                        ConfigNode node = ReadAdaptableConfig(vtcPath, profile, out bool isMp);
+                        if (node == null)
                         {
-                            skippedMp++;
+                            if (isMp) skippedMp++;
                             continue;
                         }
 
@@ -194,10 +248,6 @@ namespace CustomAircraftAdapter
                             origName = Path.GetFileNameWithoutExtension(vtcPath);
 
                         string origVeh = node.GetValue("vehicle") ?? "";
-                        if (string.Equals(origVeh, profile.VehicleName, StringComparison.OrdinalIgnoreCase))
-                            continue;
-
-                        string newId = profile.CampaignPrefix + wsId;
                         string newName = profile.DisplayTag + " " + origName;
                         string origDesc = node.GetValue("description") ?? "";
                         string newDesc = "[Adapted for " + profile.VehicleName + " from " +
@@ -233,41 +283,26 @@ namespace CustomAircraftAdapter
                                 lsi.baseBudget = 100000f;
                         }
 
-                        AdaptedCampaigns[newId] = new AdaptedCampaignMeta
-                        {
-                            FilePath = vtcPath,
-                            Profile = profile
-                        };
-                        customCampaigns[newId] = lod;
+                        registrations.Add(newId, new AdaptedCampaignMeta { Lod = lod, FilePath = vtcPath });
                         addedCampaigns++;
                     }
-                    else
+                    else if (canAddStandalone)
                     {
                         string vtsPath = FindStandaloneScenarioFile(itemDir);
                         if (string.IsNullOrEmpty(vtsPath))
                             continue;
 
-                        ConfigNode sNode = ReadConfig(vtsPath);
-                        if (sNode == null) continue;
-
-                        bool isMp = false;
-                        ConfigNodeUtils.TryParseValue(sNode, "multiplayer", ref isMp);
-                        if (isMp)
+                        ConfigNode sNode = ReadAdaptableConfig(vtsPath, profile, out bool isMp);
+                        if (sNode == null)
                         {
-                            skippedMp++;
+                            if (isMp) skippedMp++;
                             continue;
                         }
-
-                        string origVeh = sNode.GetValue("vehicle") ?? "";
-                        if (string.Equals(origVeh, profile.VehicleName, StringComparison.OrdinalIgnoreCase))
-                            continue;
 
                         string scenarioId = wsId;
                         sNode.SetValue("scenarioID", scenarioId);
                         sNode.SetValue("campaignID", profile.StandaloneCampaignId);
                         sNode.SetValue("vehicle", profile.VehicleName);
-
-                        standaloneFiles[scenarioId] = vtsPath;
 
                         var lsi = new LODScenarioInfo(null, sNode, vtsPath);
                         lsi.scenarioID = scenarioId;
@@ -277,6 +312,7 @@ namespace CustomAircraftAdapter
                         if (lsi.baseBudget < 100000f)
                             lsi.baseBudget = 100000f;
 
+                        standaloneFiles.Add(scenarioId, vtsPath);
                         standaloneLodScenarios.Add(lsi);
                     }
                 }
@@ -317,7 +353,18 @@ namespace CustomAircraftAdapter
                         standaloneLod.missions.Add(lsi);
                 }
 
-                customCampaigns[profile.StandaloneCampaignId] = standaloneLod;
+                registrations.Add(profile.StandaloneCampaignId, new AdaptedCampaignMeta
+                {
+                    Lod = standaloneLod,
+                    StandaloneFiles = standaloneFiles
+                });
+            }
+
+            if (registrations.Count > 0)
+            {
+                AdaptedCampaigns[profile] = registrations;
+                foreach (var entry in registrations)
+                    customCampaigns.Add(entry.Key, entry.Value.Lod);
             }
 
             if (firstLog)
@@ -340,8 +387,25 @@ namespace CustomAircraftAdapter
                 return false;
 
             AircraftProfile profile = LegacyAircraftFix.FindProfileByCampaignId(lod.campaignID);
-            if (profile == null)
+            if (profile == null ||
+                !AdaptedCampaigns.TryGetValue(profile, out var registrations) ||
+                !registrations.TryGetValue(lod.campaignID, out var meta) ||
+                !ReferenceEquals(lod, meta.Lod))
                 return false;
+
+            var customCampaigns = GetCustomCampaignsDict();
+            if (customCampaigns == null || !customCampaigns.TryGetValue(lod.campaignID, out var current) ||
+                !ReferenceEquals(lod, current))
+                return false;
+
+            if (meta.StandaloneFiles != null)
+            {
+                if (loadSingle && singleScenario == null)
+                    return false;
+                if (singleScenario != null && (string.IsNullOrEmpty(singleScenario.scenarioID) ||
+                    !meta.StandaloneFiles.TryGetValue(singleScenario.scenarioID, out var path) || !File.Exists(path)))
+                    return false;
+            }
 
             PlayerVehicle pv = LegacyAircraftFix.FindPlayerVehicleQuiet(profile.VehicleName);
             if (pv == null)
@@ -359,23 +423,16 @@ namespace CustomAircraftAdapter
             CampaignSelector.UnloadAllScenarioInfos();
             CampaignSelector.ReportTempAssetUsage(lod);
 
-            if (string.Equals(lod.campaignID, profile.StandaloneCampaignId, StringComparison.OrdinalIgnoreCase))
+            if (meta.StandaloneFiles != null)
             {
-                result = BuildStandaloneCampaignInfo(lod, singleScenario, loadSingle, profile, pv, equipNames);
+                result = BuildStandaloneCampaignInfo(lod, singleScenario, loadSingle, profile, pv, equipNames, meta.StandaloneFiles);
                 return result != null;
             }
 
-            AdaptedCampaignMeta meta;
-            if (!AdaptedCampaigns.TryGetValue(lod.campaignID, out meta) || !File.Exists(meta.FilePath))
-            {
-                Main.LogError("Adapted campaign file missing for " + lod.campaignID);
-                return false;
-            }
-
-            ConfigNode node = ReadConfig(meta.FilePath);
+            ConfigNode node = ReadAdaptableConfig(meta.FilePath, profile, out _);
             if (node == null)
             {
-                Main.LogError("Failed to read adapted campaign config: " + meta.FilePath);
+                Main.LogWarn("Workshop campaign missing or no longer adaptable: " + meta.FilePath);
                 return false;
             }
 
@@ -418,12 +475,9 @@ namespace CustomAircraftAdapter
             bool loadSingle,
             AircraftProfile profile,
             PlayerVehicle pv,
-            List<string> equipNames)
+            List<string> equipNames,
+            Dictionary<string, string> standaloneFiles)
         {
-            Dictionary<string, string> standaloneFiles;
-            if (!StandaloneScenarioFilesByVehicle.TryGetValue(profile.VehicleName, out standaloneFiles))
-                return null;
-
             VTCampaignInfo campaign = (VTCampaignInfo)AccessTools.CreateInstance(typeof(VTCampaignInfo));
             campaign.lodInfo = lod;
             campaign.campaignID = lod.campaignID;
@@ -442,17 +496,17 @@ namespace CustomAircraftAdapter
             campaign.config.SetValue("campaignName", lod.campaignName);
             campaign.config.SetValue("vehicle", profile.VehicleName);
 
+            bool selectedLoaded = singleScenario == null;
             foreach (var kvp in standaloneFiles)
             {
-                if (loadSingle && singleScenario != null &&
-                    !string.Equals(kvp.Key, singleScenario.scenarioID, StringComparison.OrdinalIgnoreCase))
-                {
+                bool selected = singleScenario != null &&
+                    string.Equals(kvp.Key, singleScenario.scenarioID, StringComparison.OrdinalIgnoreCase);
+                if (loadSingle && !selected)
                     continue;
-                }
 
                 try
                 {
-                    ConfigNode sNode = ReadConfig(kvp.Value);
+                    ConfigNode sNode = ReadAdaptableConfig(kvp.Value, profile, out _);
                     if (sNode == null) continue;
                     sNode.SetValue("scenarioID", kvp.Key);
 
@@ -463,12 +517,17 @@ namespace CustomAircraftAdapter
                         campaign.trainingScenarios.Add(sc);
                     else
                         campaign.missionScenarios.Add(sc);
+                    if (selected)
+                        selectedLoaded = true;
                 }
                 catch (Exception ex)
                 {
                     Main.LogWarn("Failed loading standalone Workshop scenario " + kvp.Key + ": " + ex.Message);
                 }
             }
+
+            if (!selectedLoaded || campaign.allScenarios.Count == 0)
+                return null;
 
             CampaignSelector.ReportLoadedCampaignInfo(campaign);
             return campaign;
