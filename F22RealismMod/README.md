@@ -1,0 +1,48 @@
+# F-22A Realism & Loadout Expansion
+
+**Steam Workshop:** [3854414769](https://steamcommunity.com/sharedfiles/filedetails/?id=3854414769)  
+**Target:** VTOL VR v1.13+ (`ModLoader.Framework` / Harmony)  
+**Dependencies:** [F-22A Raptor (3496539010)](https://steamcommunity.com/sharedfiles/filedetails/?id=3496539010) and [Custom Aircraft v1.13 Adapter (3854413030)](https://steamcommunity.com/sharedfiles/filedetails/?id=3854413030)  
+**Multiplayer:** Host Enforced
+
+> **Pure Runtime Realism Patch — Zero Original Assets or Code:**  
+> This repository contains **no assets, 3D models, textures, audio, asset bundles, or source/compiled code from the original F-22A Raptor mod in any form**. It is strictly a pure-runtime Harmony realism & loadout patch running on top of the original mod.
+
+## Original Aircraft Credits
+
+All F-22A 3D models, cockpit, textures, audio, flight systems, and base aircraft work belong 100% to **Cmbersome**, **Microsoft Word (NotBoris)**, **Danku**, and contributors on the original [F-22A Raptor (3496539010)](https://steamcommunity.com/sharedfiles/filedetails/?id=3496539010) mod.
+
+## Version History
+
+### v1.0.0 — Initial Release
+- **Pratt & Whitney F119-PW-100 Supercruise Propulsion (`F22EnginePatch.cs`):** Corrected MIL/AB thrust split and pre-v1.13 fuselage drag for true dry supercruise past Mach 1.5 without afterburner (Mach 1.56 @ 20k ft, Mach 1.74 @ 30k ft, Mach 1.78–1.90 @ 40k–50k ft; ~Mach 2.25 Full AB), realistic external drop-tank drag penalties, faster FADEC spool-up, and repaired `AutoPilot.engines` bindings.
+- **5th-Gen Stealth, IR Reduction & LPI Radar (`StealthRealismPatch.cs`, `AirGroundRadarPatch.cs`):** Aspect-dependent directional RCS curve with recessed internal bays and size-scaled external store penalties, 2D vectoring-nozzle aspect-dependent IR stealth, and a synced `LPI+ / LPI-` toggle on the dedicated RADAR MFD (`T2`, defaulting ON).
+- **AN/APG-77 AESA Ground Radar (GND SAR) & AN/ALR-94 ESM (`AirGroundRadarPatch.cs`, `TsdPrecisionTargeting.cs`):** Added native `AIR / GND` mode (`RADAR MFD -> L1`) with live GPU Plan View SAR, `OPT` Spotlight SAR lock zoom, uninterrupted A/A radar & TSD AESA interleaving, cursor & hard-lock `GPS-S` (`B3`) without requiring TSD `POINT` mode, upgraded AN/ALR-94 passive precision, and reliable TSD `GPS-S`.
+- **Predictive Auto-GCAS & High-Speed FLCS (`AutoGcasSystem.cs`):** USAF-style Auto-GCAS (`MFD OPT -> L5`, cycling `NORM / LOW / OFF`, default `NORM`) with predictive terrain look-ahead, converging HUD break-X chevrons, smooth 5G roll-to-wings-level recovery, forward-stick pilot override, and dynamic-pressure FLCS pitch gain scheduling eliminating high-IAS banked-pull stair-stepping.
+- **AIM-9X Block II & AIM-260A JATM Initial Tuning (`MissileRealismPatch.cs`):** Upgraded AIM-9X imaging-IR flare rejection and 2D TVC high-off-boresight agility; upgraded AIM-260A AESA seeker sensitivity, high-altitude steering authority, and re-curved `DynamicPitbull` (14–18 km) replacing the stock mod's ~2.6 km last-second activation.
+- **All 4x 5,000 lb External Wing Hardpoints (`ExternalHardpointsPatch.cs`):** Added `HP7–HP10` with stealth-contoured inboard/outboard wing pylons, 26 non-optical external stores/racks, 4-station drop tanks, updated configurator callout lines, and sleek cockpit SMS labels.
+
+### v1.0.1 — RADAR Default Mode & Spotlight SAR Context
+- **RADAR Boot Mode Fix (`AirGroundRadarPatch.cs`):** Fixed the dedicated RADAR MFD booting into `GND` instead of `AIR` (overriding vanilla `MFDRadarUI`'s hardcoded AH-94 `agMode = true` default).
+- **Wider Ground Spotlight SAR View (`AirGroundRadarPatch.cs`):** Expanded locked Spotlight SAR view size (`3.0 → 7.0`) with proportionally scaled `gRadarLockedCamFovFactor` (`250 → 875`), widened `±1500` locked range offsets, and added close-range FOV/sweep safety clamps so point-locked ground contacts retain surrounding tactical context.
+
+### v1.0.2 — AIM-260A JATM Dual-Pulse Motor & Calibrated HUD DLZ
+- **True Dual-Pulse Solid Rocket Motor (`MissileRealismPatch.cs`):** Replaced the AIM-260A's single continuous rocket burn with a real-world-accurate two-pulse solid motor (`Aim260DualPulseMotor`) to mirror actual JATM architecture rather than arbitrarily buffing stats:
+  - *Pulse 1:* `29.0 kN × 4.5 s` boost + `7.0 kN × 7.5 s` loft sustain (`183 kN·s`).
+  - *Mid-course coast:* Silent, smokeless, low-drag wingless glide at altitude.
+  - *Pulse 2:* Delayed `16.5 kN × 6.5 s` (`107.25 kN·s`, ~11.1 G axial acceleration) terminal relight triggered at `<= 19 km`, `<= 14 s` TTI, Pitbull activation, or `< 520 m/s`, restoring exhaust plume, light, audio, and IR heat signature for realistic Mach 4.5–5+ endgame kinematics.
+- **Calibrated HUD DLZ Range Ladder (`MissileRealismPatch.cs`):** Added a dedicated v1.13-native `MissileDLZData` profile cloned from `AIM-120D` (never mutating vanilla `AIM-120D`) calibrated to the dual-pulse JATM envelope (`overallFactor × 1.58`, `fleeFactor × 1.08` capped at `0.95`, `avgVelocityScale × 1.28`, `avgVelocityRangeScale × 1.55`) so HUD Rmax, No-Escape Zone (Rtr), TTI, and TSD `SHOOT` cues accurately reflect missile performance.
+
+### v1.0.3 — External AGM-161 Pylon Fit Fix
+- **Flush AGM-161 Wing Mounting (`ExternalHardpointsPatch.cs`):** Trimmed the oversized `33.7 cm` vertical drop-spacer inherited from vanilla `fa26_agm161` down to a `13.5 cm` ejector shoe (`launcher` scale `(0.72, 1.65, 0.98)`) and raised `hpTf` from `-32.6 cm` to `-13.1 cm` (matching `fa26_agm89x1`) so external AGM-161s mount flush underneath the F-22A's stealth wing pylons without double-stacking.
+
+## Building
+
+```powershell
+dotnet build F22RealismMod.csproj -c Release
+```
+
+## AI Usage & Testing Disclosure
+
+- **Where AI was used:** C# Harmony patch implementation assistance, reflection plumbing, static IL/asset inspection, offline physics/curve verification scripts, and Workshop presentation/documentation formatting.
+- **Where AI was NOT used:** Live VR flight testing, bug reproduction, `Player.log` diagnostics, and all feature/realism/cockpit workflow decisions were performed and directed by a human pilot. Zero AI-generated models, textures, or audio exist in this mod.
