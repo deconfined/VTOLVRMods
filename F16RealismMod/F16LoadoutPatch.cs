@@ -20,63 +20,71 @@ namespace F16RealismMod
         public const string F16VehicleName = "F-16";
         private const string EquipPrefix = "f16_ext_";
 
-        private static bool upgraded;
+        private struct Label
+        {
+            internal bool Localize;
+            internal string FullName;
+            internal string ShortName;
+        }
+
+        private static PlayerVehicle owner;
+        private static GameObject ownerPrefab;
+        private static List<GameObject> ownerEquips;
+        private static List<GameObject> externalEquips;
+        private static bool upgrading;
         private static GameObject prefabContainer;
-        private static readonly List<string> RegisteredResourcePaths = new List<string>();
+        private static readonly List<string> LocalPaths = new List<string>();
+        private static readonly List<string> NetworkPaths = new List<string>();
         private static readonly List<GameObject> AddedEquipClones = new List<GameObject>();
+        private static readonly Dictionary<HPEquippable, Label> OriginalLabels = new Dictionary<HPEquippable, Label>();
+        private static readonly System.Reflection.MethodInfo CreateDictionary =
+            AccessTools.Method(typeof(PlayerVehicle), "CreateEquipDictionary");
 
         public static void Cleanup()
         {
-            for (int i = 0; i < RegisteredResourcePaths.Count; i++)
+            foreach (string path in NetworkPaths)
             {
-                string path = RegisteredResourcePaths[i];
-                try
-                {
-                    VTResources.ResetOverriddenResource(path);
-                }
-                catch
-                {
-                }
-                try
-                {
-                    VTNetworkManager.UnregisterOverrideResource(path);
-                }
-                catch
-                {
-                }
+                try { VTNetworkManager.UnregisterOverrideResource(path); }
+                catch (Exception ex) { Main.LogWarn("Could not unregister " + path + ": " + ex); }
             }
-            RegisteredResourcePaths.Clear();
-
-            PlayerVehicle f16 = TryGetF16Vehicle();
-            if (f16 != null && AddedEquipClones.Count > 0)
+            NetworkPaths.Clear();
+            foreach (string path in LocalPaths)
             {
-                ExternalVehicleInfo extInfo = f16.vehiclePrefab != null
-                    ? f16.vehiclePrefab.GetComponent<ExternalVehicleInfo>()
-                    : null;
+                try { VTResources.ResetOverriddenResource(path); }
+                catch (Exception ex) { Main.LogWarn("Could not reset " + path + ": " + ex); }
+            }
+            LocalPaths.Clear();
 
-                for (int i = 0; i < AddedEquipClones.Count; i++)
-                {
-                    GameObject clone = AddedEquipClones[i];
-                    if (clone == null) continue;
-                    if (f16.allEquipPrefabs != null) f16.allEquipPrefabs.Remove(clone);
-                    if (extInfo != null && extInfo.allEquipPrefabs != null) extInfo.allEquipPrefabs.Remove(clone);
-                }
+            foreach (var entry in OriginalLabels)
+            {
+                HPEquippable eq = entry.Key;
+                if (eq == null) continue;
+                eq.localize = entry.Value.Localize;
+                eq.fullName = entry.Value.FullName;
+                eq.shortName = entry.Value.ShortName;
+            }
+            OriginalLabels.Clear();
 
-                var createDict = AccessTools.Method(typeof(PlayerVehicle), "CreateEquipDictionary");
-                if (createDict != null)
-                {
-                    try { createDict.Invoke(f16, null); } catch { }
-                }
+            // The vehicle can be rebound to a new prefab or list before cleanup runs.
+            foreach (GameObject clone in AddedEquipClones)
+            {
+                ownerEquips.Remove(clone);
+                if (externalEquips != ownerEquips) externalEquips?.Remove(clone);
+                if (owner != null && owner.allEquipPrefabs != ownerEquips)
+                    owner.allEquipPrefabs?.Remove(clone);
             }
             AddedEquipClones.Clear();
-
-            if (prefabContainer != null)
+            if (owner != null && owner.allEquipPrefabs != null)
             {
-                UnityEngine.Object.Destroy(prefabContainer);
-                prefabContainer = null;
+                try { CreateDictionary.Invoke(owner, null); }
+                catch (Exception ex) { Main.LogWarn("Could not rebuild equipment dictionary: " + ex); }
             }
-
-            upgraded = false;
+            owner = null;
+            ownerPrefab = null;
+            ownerEquips = null;
+            externalEquips = null;
+            if (prefabContainer != null) UnityEngine.Object.Destroy(prefabContainer);
+            prefabContainer = null;
         }
 
         private static PlayerVehicle FindPlayerVehicleQuiet(string vehicleName)
@@ -107,20 +115,56 @@ namespace F16RealismMod
 
         public static bool EnsureF16Upgraded(PlayerVehicle f16Override = null)
         {
-            if (upgraded)
+            if (upgrading) return false;
+            upgrading = true;
+            try
+            {
+                PlayerVehicle f16 = f16Override != null ? f16Override : TryGetF16Vehicle();
+                if (f16 == null) return false;
+                GameObject prefab = f16.vehiclePrefab;
+                if (!ReferenceEquals(owner, null))
+                {
+                    if (owner == f16 && prefab != null && ownerPrefab == prefab &&
+                        ownerEquips == f16.allEquipPrefabs && ownerEquips.Count > 0 && prefabContainer != null)
+                        return true;
+
+                    Cleanup();
+                }
+
+                if (prefab == null || f16.allEquipPrefabs == null || f16.allEquipPrefabs.Count == 0)
+                    return false;
+                foreach (GameObject equip in f16.allEquipPrefabs)
+                    if (equip == null) return false;
+
+                WeaponManager wm = prefab.GetComponent<WeaponManager>();
+                string resBase = wm != null && !string.IsNullOrEmpty(wm.resourcePath)
+                    ? wm.resourcePath : f16.equipsResourcePath;
+                if (string.IsNullOrEmpty(resBase) || CreateDictionary == null) return false;
+
+                ExternalVehicleInfo extInfo = prefab.GetComponent<ExternalVehicleInfo>();
+                owner = f16;
+                ownerPrefab = prefab;
+                ownerEquips = f16.allEquipPrefabs;
+                externalEquips = extInfo != null ? extInfo.allEquipPrefabs : null;
+                // A replacement vehicle can have cached entries from a shared prefab list.
+                CreateDictionary.Invoke(f16, null);
+                ApplyUpgrade(f16, extInfo, resBase);
                 return true;
+            }
+            catch
+            {
+                Cleanup();
+                throw;
+            }
+            finally
+            {
+                upgrading = false;
+            }
+        }
 
-            PlayerVehicle f16 = f16Override ?? TryGetF16Vehicle();
-            if (f16 == null || f16.vehiclePrefab == null || f16.allEquipPrefabs == null)
-                return false;
-
+        private static void ApplyUpgrade(PlayerVehicle f16, ExternalVehicleInfo extInfo, string resBase)
+        {
             EnsureContainer();
-
-            WeaponManager wm = f16.vehiclePrefab.GetComponent<WeaponManager>();
-            ExternalVehicleInfo extInfo = f16.vehiclePrefab.GetComponent<ExternalVehicleInfo>();
-            string resBase = (wm != null && !string.IsNullOrEmpty(wm.resourcePath))
-                ? wm.resourcePath
-                : f16.equipsResourcePath;
 
             // 1. Correct existing F-16 equipment labels (M61A1 Vulcan & AN/AAQ-33 Sniper XR)
             PolishExistingLabels(f16);
@@ -167,58 +211,37 @@ namespace F16RealismMod
             //    submunition physics, and CCIP cues work natively, using twin hardpoint offsets from viper_gbu38x2.
             added += BuildDualCbu97(f16, extInfo, resBase);
 
-            var createDict = AccessTools.Method(typeof(PlayerVehicle), "CreateEquipDictionary");
-            if (createDict != null)
-            {
-                createDict.Invoke(f16, null);
-            }
-
-            upgraded = true;
+            CreateDictionary.Invoke(f16, null);
             Main.Log("F-16C Block 50+ realism expansion ready: added " + added + " stores (" +
                      f16.allEquipPrefabs.Count + " total equips).");
-            return true;
         }
 
         private static void PolishExistingLabels(PlayerVehicle f16)
         {
-            GameObject gunGo = f16.GetEquipPrefab("viper_gun");
-            if (gunGo != null)
-            {
-                HPEquippable eq = gunGo.GetComponent<HPEquippable>();
-                if (eq != null)
-                {
-                    eq.localize = false;
-                    eq.fullName = "M61A1 Vulcan 20mm";
-                }
-            }
+            SetLabel(f16, "viper_gun", "M61A1 Vulcan 20mm");
+            SetLabel(f16, "viper_tgp2", "AN/AAQ-33 Sniper XR Targeting Pod", "SNIPER");
+            SetLabel(f16, "viper_aim9x", "AIM-9X Sidewinder", "AIM-9X");
+            SetLabel(f16, "viper_aim9x_rail", "AIM-9X Sidewinder", "AIM-9X");
+        }
 
-            GameObject tgp2Go = f16.GetEquipPrefab("viper_tgp2");
-            if (tgp2Go != null)
+        private static void SetLabel(PlayerVehicle f16, string name, string fullName, string shortName = null)
+        {
+            GameObject go = f16.GetEquipPrefab(name);
+            if (go == null) return;
+            HPEquippable eq = go.GetComponent<HPEquippable>();
+            if (eq == null) return;
+            if (!OriginalLabels.ContainsKey(eq))
             {
-                HPEquippable eq = tgp2Go.GetComponent<HPEquippable>();
-                if (eq != null)
+                OriginalLabels.Add(eq, new Label
                 {
-                    eq.localize = false;
-                    eq.fullName = "AN/AAQ-33 Sniper XR Targeting Pod";
-                    eq.shortName = "SNIPER";
-                }
+                    Localize = eq.localize,
+                    FullName = eq.fullName,
+                    ShortName = eq.shortName
+                });
             }
-
-            string[] aim9xNames = new string[] { "viper_aim9x", "viper_aim9x_rail" };
-            for (int i = 0; i < aim9xNames.Length; i++)
-            {
-                GameObject aim9xGo = f16.GetEquipPrefab(aim9xNames[i]);
-                if (aim9xGo != null)
-                {
-                    HPEquippable eq = aim9xGo.GetComponent<HPEquippable>();
-                    if (eq != null)
-                    {
-                        eq.localize = false;
-                        eq.fullName = "AIM-9X Sidewinder";
-                        eq.shortName = "AIM-9X";
-                    }
-                }
-            }
+            eq.localize = false;
+            eq.fullName = fullName;
+            if (shortName != null) eq.shortName = shortName;
         }
 
         private static int CloneAim120DVariant(
@@ -474,20 +497,16 @@ namespace F16RealismMod
 
         private static void RegisterEquip(PlayerVehicle f16, ExternalVehicleInfo extInfo, string resBase, GameObject clone)
         {
-            f16.allEquipPrefabs.Add(clone);
             AddedEquipClones.Add(clone);
-            if (extInfo != null && extInfo.allEquipPrefabs != null && !extInfo.allEquipPrefabs.Contains(clone))
-            {
-                extInfo.allEquipPrefabs.Add(clone);
-            }
+            f16.allEquipPrefabs.Add(clone);
+            if (extInfo != null && externalEquips != ownerEquips)
+                externalEquips?.Add(clone);
 
-            if (!string.IsNullOrEmpty(resBase))
-            {
-                string fullResPath = resBase + "/" + clone.name;
-                VTResources.RegisterOverriddenResource(fullResPath, clone);
-                VTNetworkManager.RegisterOverrideResource(fullResPath, clone);
-                RegisteredResourcePaths.Add(fullResPath);
-            }
+            string fullResPath = resBase + "/" + clone.name;
+            VTResources.RegisterOverriddenResource(fullResPath, clone);
+            LocalPaths.Add(fullResPath);
+            VTNetworkManager.RegisterOverrideResource(fullResPath, clone);
+            NetworkPaths.Add(fullResPath);
         }
 
         private static void EnsureContainer()
@@ -520,9 +539,8 @@ namespace F16RealismMod
             if (campaign == null || !string.Equals(campaign.vehicle, F16VehicleName, StringComparison.OrdinalIgnoreCase))
                 return;
 
-            EnsureF16Upgraded();
-            PlayerVehicle f16 = TryGetF16Vehicle();
-            List<string> extNames = GetAddedEquipNames(f16);
+            if (!EnsureF16Upgraded()) return;
+            List<string> extNames = GetAddedEquipNames(owner);
             if (extNames.Count == 0) return;
 
             if (campaign.startingEquips != null)
@@ -556,9 +574,8 @@ namespace F16RealismMod
             if (save == null || !string.Equals(save.vehicleName, F16VehicleName, StringComparison.OrdinalIgnoreCase))
                 return;
 
-            EnsureF16Upgraded();
-            PlayerVehicle f16 = TryGetF16Vehicle();
-            List<string> extNames = GetAddedEquipNames(f16);
+            if (!EnsureF16Upgraded()) return;
+            List<string> extNames = GetAddedEquipNames(owner);
             if (extNames.Count == 0) return;
 
             if (save.availableWeapons == null)
