@@ -21,14 +21,19 @@ namespace CustomSoundsFix
 
         public void Awake()
         {
+            CustomSoundsFixLogic.ResetCache();
             Instance = this;
             Log("Awake - CustomSounds Betty/RWR Multiplayer & lockBlip fix active.");
         }
 
         public override void UnLoad()
         {
+            if (!ReferenceEquals(Instance, this))
+                return;
+
             Log("Unloading CustomSoundsFix.");
             CustomSoundsFixLogic.ResetCache();
+            Instance = null;
         }
     }
 }
