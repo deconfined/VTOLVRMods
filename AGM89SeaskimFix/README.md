@@ -14,6 +14,14 @@ A lightweight, standalone Harmony patch fixing vanilla VTOL VR's **AGM-89** anti
 - **3D Aerodynamic Lift-Vector Evasive Weave:** Replaces the unstable lateral-offset weave with smooth ±22° sea-skimming S-turns that preserve lift and maintain constant wave-skimming altitude.
 - **Anti-Orbit Breakout & Waterline Strike:** Prevents endless ship-orbiting loops and aligns cleanly for a waterline hull impact.
 
+### v1.0.1 — Busy Sessions & Restart Cleanup
+
+This patch gives the fixes already included in the v1.0.0 GitHub build a distinct version number.
+
+- **Busy Sessions:** Tracking more than 128 game objects no longer resets all active state.
+- **Session Cleanup:** The mod clears leftover session data on restart or unload.
+- **Compatibility Warnings:** The mod no longer repeats the same warning on incompatible game versions.
+
 ## Building
 
 ```powershell
