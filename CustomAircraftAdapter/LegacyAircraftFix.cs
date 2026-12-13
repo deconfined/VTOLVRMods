@@ -40,6 +40,75 @@ namespace CustomAircraftAdapter
     }
 
     /// <summary>
+    /// Thread-local stack of active VTResources.SetupExternalVehicle scopes.
+    /// HarmonyX on VTOL VR's Mono runtime throws PlatformNotSupportedException on `out/ref __state`
+    /// (stub System.Reflection.Emit.ILGeneration.dll), so Prefix/Postfix/Finalizer coordinate here.
+    /// </summary>
+    internal static class SetupScopeTracker
+    {
+        private sealed class Scope
+        {
+            internal readonly PlayerVehicle Vehicle;
+            internal bool Active = true;
+
+            internal Scope(PlayerVehicle vehicle)
+            {
+                Vehicle = vehicle;
+            }
+        }
+
+        [ThreadStatic] private static List<Scope> scopes;
+
+        internal static PlayerVehicle Current
+        {
+            get
+            {
+                if (scopes == null) return null;
+                for (int i = scopes.Count - 1; i >= 0; i--)
+                {
+                    if (scopes[i].Active)
+                        return scopes[i].Vehicle;
+                }
+                return null;
+            }
+        }
+
+        internal static void Begin(PlayerVehicle pv)
+        {
+            if (scopes == null)
+                scopes = new List<Scope>();
+            scopes.Add(new Scope(pv));
+        }
+
+        internal static void End(PlayerVehicle pv)
+        {
+            if (scopes == null) return;
+            for (int i = scopes.Count - 1; i >= 0; i--)
+            {
+                if (scopes[i].Active && ReferenceEquals(scopes[i].Vehicle, pv))
+                {
+                    scopes[i].Active = false;
+                    return;
+                }
+            }
+        }
+
+        internal static void Pop(PlayerVehicle pv)
+        {
+            if (scopes == null || scopes.Count == 0) return;
+            int last = scopes.Count - 1;
+            if (ReferenceEquals(scopes[last].Vehicle, pv))
+                scopes.RemoveAt(last);
+        }
+
+        internal static void Clear()
+        {
+            if (scopes != null)
+                scopes.Clear();
+        }
+    }
+
+    /// <summary>
     /// Shared registry of supported pre-v1.13 external custom aircraft plus universal v1.13
     /// prefab & DashMapDisplay runtime compatibility fixes (no gameplay/balance modifications).
     /// </summary>
@@ -183,7 +252,7 @@ namespace CustomAircraftAdapter
 
         // Setup can nest. Only a registration made by the current setup for the exact
         // bundled asset is eligible; never walk or rewrite the network registry.
-        [ThreadStatic] internal static PlayerVehicle SettingUp;
+        internal static PlayerVehicle SettingUp => SetupScopeTracker.Current;
 
         private static GameObject NativeReplacement(PlayerVehicle owner, string path, GameObject bundled)
         {
@@ -401,7 +470,7 @@ namespace CustomAircraftAdapter
         internal static void Cleanup()
         {
             cachedBriefingButtonSprite = null;
-            SettingUp = null;
+            SetupScopeTracker.Clear();
         }
 
         private static Sprite GetVanillaBriefingButtonSprite()
@@ -615,22 +684,21 @@ namespace CustomAircraftAdapter
     internal static class VTResources_SetupExternalVehicle_Patch
     {
         [HarmonyPriority(Priority.Last)]
-        private static void Prefix(PlayerVehicle pv, out PlayerVehicle __state)
+        private static void Prefix(PlayerVehicle pv)
         {
-            __state = LegacyAircraftFix.SettingUp;
-            LegacyAircraftFix.SettingUp = pv;
+            SetupScopeTracker.Begin(pv);
         }
 
-        private static void Finalizer(PlayerVehicle __state)
+        private static void Finalizer(PlayerVehicle pv)
         {
-            LegacyAircraftFix.SettingUp = __state;
+            SetupScopeTracker.Pop(pv);
         }
 
         [HarmonyPriority(Priority.First)]
-        private static void Postfix(PlayerVehicle pv, PlayerVehicle __state)
+        private static void Postfix(PlayerVehicle pv)
         {
             // Limit the registration scope to the game call, not downstream mod handlers.
-            LegacyAircraftFix.SettingUp = __state;
+            SetupScopeTracker.End(pv);
             try
             {
                 if (LegacyAircraftFix.IsExternalVehicle(pv))

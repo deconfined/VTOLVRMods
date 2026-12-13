@@ -44,6 +44,9 @@ This patch gives the fixes already included in the v1.0.1 GitHub build a distinc
 - **Workshop Compatibility:** The adapter rescans Workshop content and recognizes aircraft that finish loading later, improving compatibility with other mods.
 - **Loadout and Cockpit Displays:** Equip and Detach are enabled only when the action is available. MFDs no longer shift position when the mod reloads.
 
+### v1.0.3 — HarmonyX Startup Patch Fix
+- **Custom Aircraft Patching (`LegacyAircraftFix.cs`):** Replaced `out PlayerVehicle __state` on `VTResources.SetupExternalVehicle` with a thread-local scope stack so HarmonyX no longer throws `PlatformNotSupportedException` (`System.Reflection.Emit.ILGeneration`) on VTOL VR Mod Loader's Mono runtime—restoring patching for `CustomAircraftAdapter` and all downstream custom aircraft realism mods (`F22RealismMod`, `F16RealismMod`, `A10RealismMod`).
+
 ## Building
 
 Requires VTOL VR and VTOL VR Mod Loader installed at the default Steam paths (configurable via `VtolManaged` / `ModLoaderManaged` in `CustomAircraftAdapter.csproj`):
