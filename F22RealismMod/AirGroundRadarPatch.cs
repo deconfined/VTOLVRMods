@@ -22,14 +22,179 @@ namespace F22RealismMod
     /// - Automatically switches to Plan View (PPI), widens radialMask to 120 deg with true 1:1
     ///   azimuth (uiAngle = fovs[0]) in GND mode so terrain returns align 1:1 with target blips,
     ///   blocks B-Scope switching while in GND, and restores prior AIR settings cleanly.
-    /// - Suppresses TSD autoRadar auto-unlocking while in GND mode so surface hard-locks & Spotlight
-    ///   SAR work immediately without touching TSD POINT mode, while keeping active A/A radar
-    ///   interleaved into the TSD and allied datalink.
+    /// - Syncs F-22A's base prefab TacticalSituationController.autoRadar mismatch (autoRadar=true
+    ///   while allowManualRadar=true and TSD POINT mode is OFF) so manual AIR STT locks hold across
+    ///   target switches without touching TSD POINT mode, and suppresses TSD autoRadar in GND mode
+    ///   so surface hard-locks & Spotlight SAR work even if POINT is ON.
+    /// - Restores native AIR-mode BORE (R4) and HEAD (R5 / SOI hold) boresight tracking that
+    ///   vanilla MFDRadarUI disables whenever canToggleAG=true or grDispatcher!=null, while keeping
+    ///   them cleanly disabled in GND SAR mode.
     /// </summary>
+    /// <summary>
+    /// Pure managed decision logic and re-entrancy-safe bypass state for F-22A AIR/GND radar mode,
+    /// TSD autoRadar synchronization, and AIR-mode BORE/HEAD boresight recovery.
+    /// Kept free of HarmonyLib static initializers so offline unit tests can exercise it directly.
+    /// </summary>
+    internal struct AirBoresightBypassState
+    {
+        private object activeTarget;
+        private int depth;
+
+        internal bool IsActiveFor(object target)
+        {
+            return depth > 0 && ReferenceEquals(target, activeTarget);
+        }
+
+        internal void Begin(object target, bool canEnter, ref bool canToggleAG)
+        {
+            if (ReferenceEquals(target, null))
+                return;
+
+            if (depth > 0 && ReferenceEquals(target, activeTarget))
+            {
+                depth++;
+                return;
+            }
+
+            if (!canEnter || !canToggleAG)
+                return;
+
+            activeTarget = target;
+            depth = 1;
+            canToggleAG = false;
+        }
+
+        internal void End(object target, ref bool canToggleAG)
+        {
+            if (depth <= 0 || !ReferenceEquals(target, activeTarget))
+                return;
+
+            depth--;
+            if (depth == 0)
+            {
+                canToggleAG = true;
+                activeTarget = null;
+            }
+        }
+
+        internal void RecoverStale(object target, bool isRegistered, ref bool canToggleAG)
+        {
+            if (ReferenceEquals(target, null))
+                return;
+
+            if (depth > 0 && ReferenceEquals(target, activeTarget))
+            {
+                depth = 0;
+                activeTarget = null;
+                canToggleAG = true;
+            }
+            else if (!canToggleAG && isRegistered)
+            {
+                canToggleAG = true;
+            }
+        }
+
+        internal void Reset()
+        {
+            activeTarget = null;
+            depth = 0;
+        }
+    }
+
+    internal static class AirGroundRadarLogic
+    {
+        internal static bool ShouldSyncTscAutoRadarOff(bool allowManualRadar, bool autoRadar, bool autoPointLock)
+        {
+            return allowManualRadar && autoRadar && !autoPointLock;
+        }
+
+        internal static bool ShouldSuspendTscAutoRadar(
+            bool tscAutoRadar,
+            bool allowManualRadar,
+            bool autoPointLock,
+            bool isRegisteredF22Ui,
+            bool isAgMode)
+        {
+            if (!tscAutoRadar || !isRegisteredF22Ui)
+                return false;
+
+            // 1. In GND SAR mode, never let TSD auto-radar break surface/spotlight locks.
+            // 2. In AIR mode, when allowManualRadar is true and TSD POINT mode (autoPointLock)
+            //    is OFF, autoRadar==true is strictly the base F-22A prefab mismatch.
+            return isAgMode || (allowManualRadar && !autoPointLock);
+        }
+
+        internal static void ComputeAirRadarSweep(
+            bool isLocked,
+            bool boresightMode,
+            float boresightFov,
+            float[] fovs,
+            int fovIdx,
+            float origSweepFov,
+            ref float rotationRange,
+            ref float sweepFov,
+            ref float rotationSpeed)
+        {
+            if (!isLocked && boresightMode)
+            {
+                rotationRange = boresightFov;
+                sweepFov = boresightFov;
+                rotationSpeed = 2f * boresightFov;
+            }
+            else
+            {
+                if (fovs != null && fovIdx >= 0 && fovIdx < fovs.Length)
+                {
+                    rotationRange = fovs[fovIdx];
+                }
+                if (origSweepFov > 0f)
+                {
+                    sweepFov = origSweepFov;
+                }
+            }
+        }
+
+        internal static void ComputeAirBoresightHudBasis(
+            Vector3 headPos,
+            Vector3 headUp,
+            Vector3 aimFwd,
+            Vector3 parentUp,
+            bool boresightHead,
+            out Vector3 position,
+            out Vector3 up)
+        {
+            position = headPos + aimFwd * 1000f;
+            up = boresightHead ? headUp : parentUp;
+        }
+
+        /// <summary>
+        /// Validates whether a radar lock / TWS target is eligible for Air-to-Air radar missiles
+        /// (AIM-120 / AIM-260). Rejects all GND SAR mode locks and all surface roles (Ground,
+        /// GroundArmor, Ship), while preserving AIR-mode airborne targets and DRFM decoys.
+        /// </summary>
+        internal static bool IsAirToAirRadarTargetValid(
+            bool isRadarAgMode,
+            Actor.Roles targetRole,
+            bool hasTargetActor,
+            bool isFalseTarget)
+        {
+            if (isRadarAgMode)
+                return false;
+            if (isFalseTarget)
+                return true;
+            if (!hasTargetActor)
+                return false;
+            return targetRole == Actor.Roles.Air || targetRole == Actor.Roles.Missile;
+        }
+    }
+
     internal static class AirGroundRadarPatch
     {
         private static readonly FieldInfo AgModeField =
             AccessTools.Field(typeof(MFDRadarUI), "agMode");
+
+        private static readonly AccessTools.FieldRef<MFDRadarUI, float> OrigSweepFovRef =
+            AccessTools.FieldRefAccess<MFDRadarUI, float>("origSweepFov");
 
         private static readonly AccessTools.FieldRef<TacticalSituationController, bool> TscAutoRadarRef =
             AccessTools.FieldRefAccess<TacticalSituationController, bool>("autoRadar");
@@ -40,8 +205,19 @@ namespace F22RealismMod
         private static readonly AccessTools.FieldRef<RadarScopeSwitcher, MFDRadarUI> SwitcherRadarUiRef =
             AccessTools.FieldRefAccess<RadarScopeSwitcher, MFDRadarUI>("radarUI");
 
+        private static readonly AccessTools.FieldRef<HPEquipRadarML, HPEquipRadarML.TargetModes> CurrentTargetModeRef =
+            AccessTools.FieldRefAccess<HPEquipRadarML, HPEquipRadarML.TargetModes>("<currentTargetMode>k__BackingField");
+
         private static readonly HashSet<MFDRadarUI> RegisteredRadarUIs =
             new HashSet<MFDRadarUI>();
+
+        private static readonly Dictionary<LockingRadar, MFDRadarUI> RegisteredLockingRadars =
+            new Dictionary<LockingRadar, MFDRadarUI>();
+
+        // Re-entrancy-safe tracking for temporarily bypassing MFDRadarUI.canToggleAG during
+        // AIR-mode ToggleHeadBoresight() / ToggleBoresightMode() (the former calls the latter).
+        // Avoids HarmonyX `out/ref __state` which throws PlatformNotSupportedException on VTOL VR Mono.
+        private static AirBoresightBypassState boresightBypass;
 
         internal static void ApplyToSpawnedF22(GameObject f22Root)
         {
@@ -58,21 +234,143 @@ namespace F22RealismMod
 
         internal static void RegisterRadarUI(MFDRadarUI ui)
         {
-            if (ui != null)
-            {
-                RegisteredRadarUIs.Add(ui);
-            }
+            if (ui == null) return;
+            RegisteredRadarUIs.Add(ui);
+            if (ui.lockingRadar != null)
+                RegisteredLockingRadars[ui.lockingRadar] = ui;
         }
 
         internal static void UnregisterRadarUI(MFDRadarUI ui)
         {
-            if (!ReferenceEquals(ui, null))
-                RegisteredRadarUIs.Remove(ui);
+            if (ReferenceEquals(ui, null)) return;
+            RegisteredRadarUIs.Remove(ui);
+            if (RegisteredLockingRadars.Count > 0)
+            {
+                LockingRadar toRemove = null;
+                foreach (var kv in RegisteredLockingRadars)
+                {
+                    if (ReferenceEquals(kv.Value, ui))
+                    {
+                        toRemove = kv.Key;
+                        break;
+                    }
+                }
+                if (!ReferenceEquals(toRemove, null))
+                    RegisteredLockingRadars.Remove(toRemove);
+            }
         }
 
         internal static bool IsRegisteredRadarUI(MFDRadarUI ui)
         {
             return ui != null && RegisteredRadarUIs.Contains(ui);
+        }
+
+        internal static bool IsRegisteredLockingRadar(LockingRadar lr)
+        {
+            return lr != null && RegisteredLockingRadars.ContainsKey(lr);
+        }
+
+        private static Actor.Roles GetCombatRole(Actor a)
+        {
+            if (a == null) return Actor.Roles.None;
+            return a.finalCombatRole != Actor.Roles.None ? a.finalCombatRole : a.role;
+        }
+
+        private static bool IsHardLockValidForAirToAir(LockingRadar lr)
+        {
+            if (lr == null) return false;
+            MFDRadarUI ui;
+            if (!RegisteredLockingRadars.TryGetValue(lr, out ui)) return true;
+            if (!lr.IsLocked() || lr.currentLock == null) return false;
+            Actor a = lr.currentLock.actor;
+            return AirGroundRadarLogic.IsAirToAirRadarTargetValid(
+                IsAgMode(ui), GetCombatRole(a), a != null, lr.currentLock.falseId > 0);
+        }
+
+        private static bool IsTwsLockValidForAirToAir(LockingRadar lr)
+        {
+            if (lr == null) return false;
+            MFDRadarUI ui;
+            if (!RegisteredLockingRadars.TryGetValue(lr, out ui)) return true;
+            if (lr.radar == null) return false;
+            Radar.DetectedUnit du;
+            if (!lr.radar.GetDesignatedTWSInfo(out du)) return false;
+            return AirGroundRadarLogic.IsAirToAirRadarTargetValid(
+                IsAgMode(ui), GetCombatRole(du.actor), du.actor != null, du.falseId > 0);
+        }
+
+        internal static void SanitizeAirToAirRadarTarget(HPEquipRadarML equip)
+        {
+            if (equip == null) return;
+            WeaponManager wm = equip.weaponManager;
+            if (wm == null || !IsRegisteredLockingRadar(wm.lockingRadar)) return;
+
+            HPEquipRadarML.TargetModes mode = equip.currentTargetMode;
+            bool invalidRadarLock =
+                (mode == HPEquipRadarML.TargetModes.RadarLock && !IsHardLockValidForAirToAir(wm.lockingRadar)) ||
+                (mode == HPEquipRadarML.TargetModes.RadarPDT && !IsTwsLockValidForAirToAir(wm.lockingRadar));
+            if (!invalidRadarLock) return;
+
+            // Fall back cleanly to a valid airborne TSD datalink target if one is selected (AIM-120D / AIM-260).
+            Missile next = (equip.ml != null && equip.ml.missileCount > 0) ? equip.ml.GetNextMissile() : null;
+            if (next != null && next.aamSearchRadar != null && next.canCommandGuidance && wm.tsc != null)
+            {
+                Actor tscActor = wm.tsc.GetCurrentSelectionActor();
+                if (tscActor != null && (tscActor.role == Actor.Roles.Air || tscActor.role == Actor.Roles.Missile))
+                {
+                    TacticalSituationController.TSActorTargetInfo info = wm.tsc.GetCurrentSelectionActorInfo();
+                    if (info != null)
+                    {
+                        CurrentTargetModeRef(equip) = HPEquipRadarML.TargetModes.TSD;
+                        if (equip.dlz != null && wm.vesselRB != null)
+                        {
+                            equip.dlz.UpdateLaunchParams(
+                                wm.vesselRB.position,
+                                wm.vesselRB.velocity,
+                                info.point,
+                                info.velocity,
+                                343f);
+                        }
+                        return;
+                    }
+                }
+            }
+
+            CurrentTargetModeRef(equip) = HPEquipRadarML.TargetModes.None;
+            if (equip.dlz != null)
+                equip.dlz.SetNoTarget();
+        }
+
+        internal static bool CanFireAirToAirRadarMissile(LockingRadar lr, Actor explicitTargetActor)
+        {
+            if (lr == null) return true;
+            MFDRadarUI ui;
+            if (!RegisteredLockingRadars.TryGetValue(lr, out ui)) return true;
+
+            if (explicitTargetActor != null)
+            {
+                return AirGroundRadarLogic.IsAirToAirRadarTargetValid(
+                    false, GetCombatRole(explicitTargetActor), true, false);
+            }
+
+            if (IsAgMode(ui))
+                return false;
+
+            if (lr.IsLocked() && lr.currentLock != null)
+            {
+                Actor a = lr.currentLock.actor;
+                return AirGroundRadarLogic.IsAirToAirRadarTargetValid(
+                    false, GetCombatRole(a), a != null, lr.currentLock.falseId > 0);
+            }
+
+            Radar.DetectedUnit du;
+            if (lr.radar != null && lr.radar.GetDesignatedTWSInfo(out du))
+            {
+                return AirGroundRadarLogic.IsAirToAirRadarTargetValid(
+                    false, GetCombatRole(du.actor), du.actor != null, du.falseId > 0);
+            }
+
+            return true;
         }
 
         internal static bool IsAgMode(MFDRadarUI ui)
@@ -82,17 +380,36 @@ namespace F22RealismMod
             return (bool)AgModeField.GetValue(ui);
         }
 
-        internal static bool TrySuspendTscAutoRadarForGnd(TacticalSituationController tsc)
+        internal static bool TrySyncTscAutoRadar(TacticalSituationController tsc, out bool previousAutoRadar)
+        {
+            previousAutoRadar = false;
+            if (tsc == null)
+                return false;
+
+            bool current = TscAutoRadarRef(tsc);
+            if (!AirGroundRadarLogic.ShouldSyncTscAutoRadarOff(tsc.allowManualRadar, current, tsc.autoPointLock))
+                return false;
+
+            previousAutoRadar = current;
+            TscAutoRadarRef(tsc) = false;
+            return true;
+        }
+
+        internal static bool TrySuspendTscAutoRadar(TacticalSituationController tsc)
         {
             if (tsc == null)
                 return false;
 
-            if (!TscAutoRadarRef(tsc))
-                return false;
-
             MFDRadarUI ui = TscRadarUiRef(tsc);
-            if (!IsRegisteredRadarUI(ui) || !IsAgMode(ui))
+            if (!AirGroundRadarLogic.ShouldSuspendTscAutoRadar(
+                    TscAutoRadarRef(tsc),
+                    tsc.allowManualRadar,
+                    tsc.autoPointLock,
+                    IsRegisteredRadarUI(ui),
+                    IsAgMode(ui)))
+            {
                 return false;
+            }
 
             TscAutoRadarRef(tsc) = false;
             return true;
@@ -103,6 +420,87 @@ namespace F22RealismMod
             if (tsc != null)
             {
                 TscAutoRadarRef(tsc) = true;
+            }
+        }
+
+        internal static void BeginAirBoresightBypass(MFDRadarUI ui)
+        {
+            if (ui == null)
+                return;
+
+            bool canEnter = IsRegisteredRadarUI(ui) && !IsAgMode(ui);
+            boresightBypass.Begin(ui, canEnter, ref ui.canToggleAG);
+        }
+
+        internal static void EndAirBoresightBypass(MFDRadarUI ui)
+        {
+            if (ui == null)
+            {
+                if (boresightBypass.IsActiveFor(ui))
+                    boresightBypass.Reset();
+                return;
+            }
+
+            boresightBypass.End(ui, ref ui.canToggleAG);
+        }
+
+        internal static void RecoverStaleBoresightBypass(MFDRadarUI ui)
+        {
+            if (ui == null)
+                return;
+
+            boresightBypass.RecoverStale(ui, IsRegisteredRadarUI(ui), ref ui.canToggleAG);
+        }
+
+        /// <summary>
+        /// Runs the AIR-mode boresight/sweep else-branch that vanilla MFDRadarUI.Update() skips
+        /// whenever grDispatcher != null, restoring full 7-deg BORE / HEAD sweep narrowing and
+        /// live HUD/HMD boresight reticle tracking while leaving GND SAR mode untouched.
+        /// </summary>
+        internal static void UpdateAirBoresight(MFDRadarUI ui)
+        {
+            if (ui == null || !IsRegisteredRadarUI(ui) || IsAgMode(ui))
+                return;
+
+            if (ui.grDispatcher == null || ui.playerRadar == null || ui.lockingRadar == null)
+                return;
+
+            bool locked = ui.lockingRadar.IsLocked();
+            AirGroundRadarLogic.ComputeAirRadarSweep(
+                locked,
+                ui.boresightMode,
+                ui.boresightFOV,
+                ui.fovs,
+                ui.fovIdx,
+                OrigSweepFovRef(ui),
+                ref ui.playerRadar.rotationRange,
+                ref ui.playerRadar.sweepFov,
+                ref ui.playerRadar.rotationSpeed);
+
+            if (!locked && ui.boresightMode)
+            {
+                AdvancedRadarController ctrlr = ui.radarCtrlr;
+                if (ctrlr != null && ctrlr.headTransform != null &&
+                    ctrlr.elevationTransform != null && ui.hudBoresightObj != null)
+                {
+                    Vector3 parentUp = ctrlr.elevationTransform.parent != null
+                        ? ctrlr.elevationTransform.parent.up
+                        : ctrlr.elevationTransform.up;
+                    Vector3 pos;
+                    Vector3 up;
+                    Vector3 aimFwd = ctrlr.elevationTransform.forward;
+                    AirGroundRadarLogic.ComputeAirBoresightHudBasis(
+                        ctrlr.headTransform.position,
+                        ctrlr.headTransform.up,
+                        aimFwd,
+                        parentUp,
+                        ctrlr.boresightHead,
+                        out pos,
+                        out up);
+                    Transform hudTf = ui.hudBoresightObj.transform;
+                    hudTf.position = pos;
+                    hudTf.rotation = Quaternion.LookRotation(aimFwd, up);
+                }
             }
         }
 
@@ -159,6 +557,43 @@ namespace F22RealismMod
                 }
             }
             RegisteredRadarUIs.Clear();
+            RegisteredLockingRadars.Clear();
+            boresightBypass.Reset();
+        }
+    }
+
+    [HarmonyPatch(typeof(HPEquipRadarML), "BPU_Update")]
+    internal static class HPEquipRadarML_BPUUpdate_F22Aesa_Patch
+    {
+        private static void Postfix(HPEquipRadarML __instance)
+        {
+            AirGroundRadarPatch.SanitizeAirToAirRadarTarget(__instance);
+        }
+    }
+
+    [HarmonyPatch(typeof(HPEquipRadarML), "OnStartFire")]
+    internal static class HPEquipRadarML_OnStartFire_F22Aesa_Patch
+    {
+        private static void Prefix(HPEquipRadarML __instance)
+        {
+            AirGroundRadarPatch.SanitizeAirToAirRadarTarget(__instance);
+        }
+    }
+
+    [HarmonyPatch(typeof(RadarMissileLauncher), "TryFireMissile")]
+    internal static class RadarMissileLauncher_TryFireMissile_F22Aesa_Patch
+    {
+        private static bool Prefix(RadarMissileLauncher __instance, Actor datalinkTargetActor, ref bool __result)
+        {
+            if (__instance == null || !AirGroundRadarPatch.IsRegisteredLockingRadar(__instance.lockingRadar))
+                return true;
+
+            if (!AirGroundRadarPatch.CanFireAirToAirRadarMissile(__instance.lockingRadar, datalinkTargetActor))
+            {
+                __result = false;
+                return false;
+            }
+            return true;
         }
     }
 
@@ -217,8 +652,60 @@ namespace F22RealismMod
         }
     }
 
+    [HarmonyPatch(typeof(MFDRadarUI), "ToggleBoresightMode")]
+    internal static class MFDRadarUI_ToggleBoresightMode_AirRestore_Patch
+    {
+        private static void Prefix(MFDRadarUI __instance)
+        {
+            AirGroundRadarPatch.BeginAirBoresightBypass(__instance);
+        }
+
+        private static void Postfix(MFDRadarUI __instance)
+        {
+            AirGroundRadarPatch.EndAirBoresightBypass(__instance);
+        }
+    }
+
+    [HarmonyPatch(typeof(MFDRadarUI), "ToggleHeadBoresight")]
+    internal static class MFDRadarUI_ToggleHeadBoresight_AirRestore_Patch
+    {
+        private static void Prefix(MFDRadarUI __instance)
+        {
+            AirGroundRadarPatch.BeginAirBoresightBypass(__instance);
+        }
+
+        private static void Postfix(MFDRadarUI __instance)
+        {
+            AirGroundRadarPatch.EndAirBoresightBypass(__instance);
+        }
+    }
+
+    [HarmonyPatch(typeof(MFDRadarUI), "ToggleAGMode")]
+    internal static class MFDRadarUI_ToggleAGMode_BoresightExit_Patch
+    {
+        private static void Prefix(MFDRadarUI __instance)
+        {
+            if (AirGroundRadarPatch.IsRegisteredRadarUI(__instance) &&
+                !AirGroundRadarPatch.IsAgMode(__instance) &&
+                __instance.boresightMode)
+            {
+                // Cleanly exit AIR boresight/head-track before flipping into GND SAR mode.
+                __instance.SetBoresightMode(false);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(MFDRadarUI), "Update")]
+    internal static class MFDRadarUI_Update_AirBoresight_Patch
+    {
+        private static void Postfix(MFDRadarUI __instance)
+        {
+            AirGroundRadarPatch.UpdateAirBoresight(__instance);
+        }
+    }
+
     [HarmonyPatch(typeof(TacticalSituationController), "Update")]
-    internal static class TacticalSituationController_Update_GndLockGuard_Patch
+    internal static class TacticalSituationController_Update_LockGuard_Patch
     {
         // Note: VTOL VR's HarmonyX/Mono runtime throws PlatformNotSupportedException on `out/ref __state`
         // (via EmitterExtensions.OpenRefType -> CecilILGenerator.DefineLabel). Use a simple main-thread static flag.
@@ -226,7 +713,7 @@ namespace F22RealismMod
 
         private static void Prefix(TacticalSituationController __instance)
         {
-            suspendedAutoRadar = AirGroundRadarPatch.TrySuspendTscAutoRadarForGnd(__instance);
+            suspendedAutoRadar = AirGroundRadarPatch.TrySuspendTscAutoRadar(__instance);
         }
 
         private static void Postfix(TacticalSituationController __instance)
@@ -284,6 +771,9 @@ namespace F22RealismMod
         private bool savedCanToggleAG;
         private bool savedAgMode;
         private string savedAgModeText;
+        private TacticalSituationController savedTsc;
+        private bool savedTscAutoRadar;
+        private bool syncedTscAutoRadar;
         private bool savedAircraft, savedMissiles, savedGround, savedShips;
         private float savedRotationRange, savedRotationSpeed;
         private RawImage savedImage;
@@ -345,7 +835,30 @@ namespace F22RealismMod
             if (setupStarted)
                 return;
             setupStarted = true;
+            if (f22Root != null)
+            {
+                SyncTscAutoRadarIfNeeded(f22Root.transform.Find("Local"));
+            }
             StartCoroutine(SetupAfterFrame(f22Root));
+        }
+
+        private void SyncTscAutoRadarIfNeeded(Transform localTf)
+        {
+            if (syncedTscAutoRadar || localTf == null || !localTf.gameObject.activeInHierarchy)
+                return;
+
+            TacticalSituationController tsc = localTf.GetComponentInChildren<TacticalSituationController>(true);
+            if (tsc == null)
+                return;
+
+            bool previousAutoRadar;
+            if (AirGroundRadarPatch.TrySyncTscAutoRadar(tsc, out previousAutoRadar))
+            {
+                savedTsc = tsc;
+                savedTscAutoRadar = previousAutoRadar;
+                syncedTscAutoRadar = true;
+                Main.Log("Synced F-22A TacticalSituationController.autoRadar to false while TSD POINT mode is OFF.");
+            }
         }
 
         private IEnumerator SetupAfterFrame(GameObject f22Root)
@@ -363,6 +876,8 @@ namespace F22RealismMod
                 Destroy(this);
                 yield break;
             }
+
+            SyncTscAutoRadarIfNeeded(localTf);
 
             try
             {
@@ -1021,6 +1536,11 @@ namespace F22RealismMod
             if (!initialized || radarUI == null)
                 return;
 
+            if (modeInstalled)
+            {
+                AirGroundRadarPatch.RecoverStaleBoresightBypass(radarUI);
+            }
+
             bool agNow = IsAgMode();
 
             // Keep button labels synced (e.g., after GPS* flash expires or remote mode toggle)
@@ -1109,6 +1629,7 @@ namespace F22RealismMod
             finally
             {
                 if (radarUI != null) radarUI.OnToggledAGMode -= HandleToggledAGMode;
+                RestoreTscAutoRadar();
                 RestoreDisplay();
                 CleanupRenderer();
                 if (enemyPool != null) enemyPool.DestroyPool();
@@ -1126,6 +1647,16 @@ namespace F22RealismMod
                 radarPage = null;
                 savedRadar = null;
             }
+        }
+
+        private void RestoreTscAutoRadar()
+        {
+            if (syncedTscAutoRadar && savedTsc != null && !savedTsc.autoPointLock && !savedTsc.autoRadar)
+            {
+                savedTsc.autoRadar = savedTscAutoRadar;
+            }
+            savedTsc = null;
+            syncedTscAutoRadar = false;
         }
 
         private void RestoreDisplay()

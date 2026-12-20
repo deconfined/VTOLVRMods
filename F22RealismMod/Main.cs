@@ -37,6 +37,7 @@ namespace F22RealismMod
             try
             {
                 ExternalHardpointsPatch.EnsureF22Upgraded();
+                GunBoresightPatch.ApplyToExistingInstances();
             }
             catch (Exception ex)
             {
@@ -47,6 +48,7 @@ namespace F22RealismMod
         public override void UnLoad()
         {
             Log("Unloading F22RealismMod.");
+            GunBoresightPatch.Cleanup();
             AirGroundRadarPatch.Cleanup();
             TsdPrecisionTargeting.Cleanup();
             F22LpiDefaultHelper.Cleanup();

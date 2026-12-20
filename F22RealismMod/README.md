@@ -47,6 +47,14 @@ This patch gives the fixes already included in the v1.0.3 GitHub build a distinc
 - **Mach 1.3+ Pitch Stability (`AutoGcasSystem.cs`):** Scaled pitch integral gain inversely with live stabilator authority (`1.30 → 4.20`) with a continuous bumpless integral ceiling (`0.18 → 0.34`), eliminating uncommanded nose-up pitch and sharp nose-down overshoots above Mach 1.3 while keeping `kp` damped (`3.0 → 1.05 → 0.90`) to prevent high-IAS G-limiter stair-stepping.
 - **FBW Speed Curve Ownership (`AutoGcasSystem.cs`):** Disabled the base prefab's competing `FAPitchPIDSpeedCurve` while the mod's pitch schedule is active and restored its original state cleanly on unload.
 
+### v1.0.6 — M61A2 Vulcan Gun Boresight Alignment
+- **True 0° FRL Gun Boresight (`GunBoresightPatch.cs`):** Fixed the base F-22A mod's `+4.97°` nose-up / `+1.11°` rightward gun boresight offset (caused by `HPGun`'s `+5.0°` local pitch inside the `-20.2°`-rolled `GunDoor` chine mount), which pushed the HUD gun reticle right between the Heading Box (`+3.79°`) and Heading Tape (`+5.77°`). Realigns `gun.fireTransforms` (`f22_gun` and `f22_gun_no_tracers` on internal `HP0`) to `0.0°` pitch / `0.0°` yaw along the fuselage reference line while leaving the recessed 3D cannon mesh untouched and restoring cleanly on unload.
+
+### v1.0.7 — AIR Radar STT Lock & HEAD/BORE Boresight Fix
+- **AIR STT Auto-Unlock Fix (`AirGroundRadarPatch.cs`):** Fixed the base F-22A prefab's `TacticalSituationController.autoRadar = true` mismatch (serialized ON despite `allowManualRadar = true` and TSD `POINT` mode starting OFF), which caused manual RADAR MFD STT hard-locks to drop on the very next frame whenever nothing or a different enemy aircraft was selected on the TSD. Syncs `autoRadar` to `false` when `POINT` mode is OFF (cleanly restored on unload) while keeping TSD sensor fusion, datalink, and TSD `POINT` mode intact.
+- **Restored RADAR `HEAD` & `BORE` Modes in AIR (`AirGroundRadarPatch.cs`):** Fixed a regression where enabling `MFDRadarUI.canToggleAG` and attaching `grDispatcher` for GND SAR mode caused vanilla `MFDRadarUI.ToggleHeadBoresight()` (`R5` / SOI long-press) and `ToggleBoresightMode()` (`R4`) to return early and skipped the `MFDRadarUI.Update()` HUD/HMD boresight reticle and 7° boresight scan cone update. Both `HEAD` and `BORE` now work normally in `AIR` mode, cleanly disengage when switching `AIR → GND`, and stay disabled in `GND` SAR mode.
+- **AIM-120 / AIM-260 GND Lock Gating (`AirGroundRadarPatch.cs`):** Blocked air-to-air radar missiles (`HPEquipRadarML` / `RadarMissileLauncher`) from treating `GND` SAR or surface (`Ground`, `GroundArmor`, `Ship`) radar locks as valid fire/DLZ targets while preserving airborne `AIR` locks and airborne `TSD` datalink launches.
+
 ## Building
 
 ```powershell

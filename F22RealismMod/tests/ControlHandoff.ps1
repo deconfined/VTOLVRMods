@@ -226,3 +226,181 @@ foreach ($authority in $at442, $at500) {
     }
 }
 Write-Output 'F22 pitch scheduling passed.'
+
+# Verify F-22A internal gun boresight alignment using the exact GunDoor and HPGun quaternions
+# extracted from base mod f22.cal (3496539010): GunDoor rolled -20.22 deg + HPGun pitched +5.00 deg
+# -> stock boresight +4.974 deg up / +1.110 deg right; patch aligns to exact 0.0 deg FRL.
+$gunPatch = $mod.GetType('F22RealismMod.GunBoresightPatch', $true)
+$alignMethod = $gunPatch.GetMethod('ComputeAlignedLocalRotation', $staticFlags)
+$qGunDoor = [UnityEngine.Quaternion]::new(-0.0007636522, -0.0017888546, -0.17551054, 0.98447567)
+$qHpGun   = [UnityEngine.Quaternion]::new(-0.043619364, -0.0040418785, -0.000098144446, 0.99904013)
+$qStockParent = [UnityEngine.Quaternion]::op_Multiply($qGunDoor, $qHpGun)
+
+# Confirm stock baseline reproduces the +4.97 deg up / +1.11 deg right misalignment.
+$stockFwd = [UnityEngine.Quaternion]::op_Multiply($qStockParent, [UnityEngine.Vector3]::forward)
+$stockPitchDeg = [Math]::Asin([Math]::Max(-1.0, [Math]::Min(1.0, [double]$stockFwd.y))) * 180.0 / [Math]::PI
+$stockYawDeg = [Math]::Atan2([double]$stockFwd.x, [double]$stockFwd.z) * 180.0 / [Math]::PI
+if ([Math]::Abs($stockPitchDeg - 4.974) -gt 0.05 -or [Math]::Abs($stockYawDeg - 1.110) -gt 0.05) {
+    throw "Unexpected stock F-22A HPGun baseline: pitch=$stockPitchDeg yaw=$stockYawDeg"
+}
+
+# Alignment must hold identically at level attitude and arbitrary banked/pitched flight attitudes.
+$attitudes = @(
+    [UnityEngine.Quaternion]::identity
+    [UnityEngine.Quaternion]::new(0.258819, 0.0, 0.0, 0.9659258)           # -30 deg nose-down
+    [UnityEngine.Quaternion]::new(-0.173648, 0.34202, -0.34202, 0.858017)   # pitched + banked + yawed
+)
+foreach ($qAircraft in $attitudes) {
+    $parentWorld = [UnityEngine.Quaternion]::op_Multiply($qAircraft, $qStockParent)
+    $alignedLocal = [UnityEngine.Quaternion]$alignMethod.Invoke($null, @($parentWorld, $qAircraft, [single]0.0))
+    $alignedWorld = [UnityEngine.Quaternion]::op_Multiply($parentWorld, $alignedLocal)
+    $expectedFwd = [UnityEngine.Quaternion]::op_Multiply($qAircraft, [UnityEngine.Vector3]::forward)
+    $expectedUp  = [UnityEngine.Quaternion]::op_Multiply($qAircraft, [UnityEngine.Vector3]::up)
+    $actualFwd   = [UnityEngine.Quaternion]::op_Multiply($alignedWorld, [UnityEngine.Vector3]::forward)
+    $actualUp    = [UnityEngine.Quaternion]::op_Multiply($alignedWorld, [UnityEngine.Vector3]::up)
+    if ([UnityEngine.Vector3]::Angle($expectedFwd, $actualFwd) -gt 0.01) {
+        throw "Gun boresight forward mismatch: angle=$([UnityEngine.Vector3]::Angle($expectedFwd, $actualFwd))"
+    }
+    if ([UnityEngine.Vector3]::Angle($expectedUp, $actualUp) -gt 0.01) {
+        throw "Gun boresight up mismatch: angle=$([UnityEngine.Vector3]::Angle($expectedUp, $actualUp))"
+    }
+}
+Write-Output 'F22 gun boresight alignment passed.'
+
+# Verify AirGroundRadarLogic & AirBoresightBypassState:
+# 1. TSD autoRadar sync/suspend rules (AIR prefab mismatch vs TSD POINT ON vs GND mode)
+# 2. AIR-mode BORE/HEAD canToggleAG re-entrancy bypass & GND blocking
+# 3. AIR-mode boresight sweep narrowing & restore math
+# 4. HUD/HMD boresight reticle pose math for nose BORE vs HEAD track
+$agLogic = $mod.GetType('F22RealismMod.AirGroundRadarLogic', $true)
+$shouldSync = $agLogic.GetMethod('ShouldSyncTscAutoRadarOff', $staticFlags)
+$shouldSuspend = $agLogic.GetMethod('ShouldSuspendTscAutoRadar', $staticFlags)
+$computeSweep = $agLogic.GetMethod('ComputeAirRadarSweep', $staticFlags)
+$computeHudBasis = $agLogic.GetMethod('ComputeAirBoresightHudBasis', $staticFlags)
+
+$bypassType = $mod.GetType('F22RealismMod.AirBoresightBypassState', $true)
+$beginBypass = $bypassType.GetMethod('Begin', $flags)
+$endBypass = $bypassType.GetMethod('End', $flags)
+$recoverBypass = $bypassType.GetMethod('RecoverStale', $flags)
+
+function Assert-Bool($actual, $expected, $step) {
+    if ([bool]$actual -ne [bool]$expected) {
+        throw "$step failed: expected $expected, got $actual"
+    }
+}
+
+# 1a. ShouldSyncTscAutoRadarOff(allowManualRadar, autoRadar, autoPointLock)
+Assert-Bool ($shouldSync.Invoke($null, @($true, $true, $false)))  $true  'F-22A prefab mismatch (manual=1, auto=1, point=0) syncs off'
+Assert-Bool ($shouldSync.Invoke($null, @($true, $true, $true)))   $false 'TSD POINT ON preserves autoRadar'
+Assert-Bool ($shouldSync.Invoke($null, @($false, $true, $false))) $false 'F-45A-style (manual=0) untouched'
+Assert-Bool ($shouldSync.Invoke($null, @($true, $false, $false))) $false 'Already synced off is no-op'
+
+# 1b. ShouldSuspendTscAutoRadar(tscAutoRadar, allowManualRadar, autoPointLock, isRegisteredF22Ui, isAgMode)
+Assert-Bool ($shouldSuspend.Invoke($null, @($true, $true, $false, $true, $false)))  $true  'AIR mode with POINT OFF suspends stale autoRadar'
+Assert-Bool ($shouldSuspend.Invoke($null, @($true, $true, $true,  $true, $false)))  $false 'AIR mode with POINT ON allows TSD auto-lock'
+Assert-Bool ($shouldSuspend.Invoke($null, @($true, $true, $true,  $true, $true)))   $true  'GND mode suspends autoRadar even when POINT ON'
+Assert-Bool ($shouldSuspend.Invoke($null, @($true, $true, $false, $true, $true)))   $true  'GND mode suspends autoRadar when POINT OFF'
+Assert-Bool ($shouldSuspend.Invoke($null, @($true, $true, $false, $false, $false))) $false 'Unregistered aircraft untouched in AIR'
+Assert-Bool ($shouldSuspend.Invoke($null, @($true, $true, $false, $false, $true)))  $false 'Unregistered aircraft untouched in GND'
+Assert-Bool ($shouldSuspend.Invoke($null, @($false, $true, $false, $true, $true)))  $false 'Already false autoRadar needs no suspend'
+
+# 2. Boresight/Head canToggleAG bypass (nested ToggleHeadBoresight -> ToggleBoresightMode, GND block, stale recovery)
+$gate = [Activator]::CreateInstance($bypassType)
+$target = [object]::new()
+$otherTarget = [object]::new()
+
+# Unregistered / GND (canEnter = false): canToggleAG must stay true
+$argsGnd = [object[]]@($target, $false, $true)
+[void]$beginBypass.Invoke($gate, $argsGnd)
+Assert-Bool $argsGnd[2] $true 'GND or unregistered radar keeps canToggleAG=true'
+$endGnd = [object[]]@($target, $argsGnd[2])
+[void]$endBypass.Invoke($gate, $endGnd)
+Assert-Bool $endGnd[1] $true 'GND end leaves canToggleAG=true'
+
+# Registered AIR mode (canEnter = true): nested ToggleHeadBoresight -> ToggleBoresightMode
+$outer = [object[]]@($target, $true, $true)
+[void]$beginBypass.Invoke($gate, $outer)
+Assert-Bool $outer[2] $false 'outer ToggleHeadBoresight clears canToggleAG in AIR'
+$inner = [object[]]@($target, $true, $outer[2])
+[void]$beginBypass.Invoke($gate, $inner)
+Assert-Bool $inner[2] $false 'nested ToggleBoresightMode keeps canToggleAG cleared'
+
+# Unrelated target must not disrupt active bypass
+$otherEnd = [object[]]@($otherTarget, $true)
+[void]$endBypass.Invoke($gate, $otherEnd)
+Assert-Bool $otherEnd[1] $true 'unrelated target ignored by End'
+
+$innerEnd = [object[]]@($target, $inner[2])
+[void]$endBypass.Invoke($gate, $innerEnd)
+Assert-Bool $innerEnd[1] $false 'inner exit waits for outer call before restoring'
+$outerEnd = [object[]]@($target, $innerEnd[1])
+[void]$endBypass.Invoke($gate, $outerEnd)
+Assert-Bool $outerEnd[1] $true  'outer exit restores canToggleAG'
+
+# Stale recovery if an inner call ever threw before Postfix
+$stuck = [object[]]@($target, $true, $true)
+[void]$beginBypass.Invoke($gate, $stuck)
+Assert-Bool $stuck[2] $false 'simulated interrupted bypass'
+$rec = [object[]]@($target, $true, $stuck[2])
+[void]$recoverBypass.Invoke($gate, $rec)
+Assert-Bool $rec[2] $true 'stale bypass recovery restores canToggleAG'
+
+# 3. AIR-mode boresight sweep narrowing and restoration
+[single[]]$fovs = @(120.0, 60.0, 30.0)
+$sw = [object[]]@($false, $true, [single]7.0, $fovs, [int]1, [single]10.0, [single]60.0, [single]10.0, [single]480.0)
+[void]$computeSweep.Invoke($null, $sw)
+Assert-Pitch $sw[6] 7.0  'boresight rotationRange narrows to boresightFOV'
+Assert-Pitch $sw[7] 7.0  'boresight sweepFov narrows to boresightFOV'
+Assert-Pitch $sw[8] 14.0 'boresight rotationSpeed sets to 2*boresightFOV'
+
+# Once locked, boresight restores selected FOV & origSweepFov
+$swLocked = [object[]]@($true, $true, [single]7.0, $fovs, [int]1, [single]10.0, [single]7.0, [single]7.0, [single]14.0)
+[void]$computeSweep.Invoke($null, $swLocked)
+Assert-Pitch $swLocked[6] 60.0 'locked restores fovs[fovIdx]'
+Assert-Pitch $swLocked[7] 10.0 'locked restores origSweepFov'
+
+# Exiting boresight restores selected FOV & origSweepFov
+$swExit = [object[]]@($false, $false, [single]7.0, $fovs, [int]0, [single]10.0, [single]7.0, [single]7.0, [single]480.0)
+[void]$computeSweep.Invoke($null, $swExit)
+Assert-Pitch $swExit[6] 120.0 'exit boresight restores fovs[0]'
+Assert-Pitch $swExit[7] 10.0  'exit boresight restores origSweepFov'
+
+# 4. HUD/HMD boresight reticle position & up-vector selection (HEAD vs nose BORE)
+$headPos = [UnityEngine.Vector3]::new(10, 2000, -50)
+$aimFwd = ([UnityEngine.Vector3]::new(0.5, 0.25, 0.8291562)).normalized
+$headUp = [UnityEngine.Vector3]::new(0.2, 0.9797959, 0.0)
+$parentUp = [UnityEngine.Vector3]::up
+
+$headArgs = [object[]]@($headPos, $headUp, $aimFwd, $parentUp, $true, [UnityEngine.Vector3]::zero, [UnityEngine.Vector3]::zero)
+[void]$computeHudBasis.Invoke($null, $headArgs)
+$expectedPos = [UnityEngine.Vector3]::op_Addition($headPos, [UnityEngine.Vector3]::op_Multiply($aimFwd, [single]1000.0))
+if ([UnityEngine.Vector3]::Distance([UnityEngine.Vector3]$headArgs[5], $expectedPos) -gt 0.001) {
+    throw "HEAD reticle position mismatch"
+}
+Assert-Stick ([UnityEngine.Vector3]$headArgs[6]) $headUp 'HEAD reticle uses headUp'
+
+$boreArgs = [object[]]@($headPos, $headUp, $aimFwd, $parentUp, $false, [UnityEngine.Vector3]::zero, [UnityEngine.Vector3]::zero)
+[void]$computeHudBasis.Invoke($null, $boreArgs)
+if ([UnityEngine.Vector3]::Distance([UnityEngine.Vector3]$boreArgs[5], $expectedPos) -gt 0.001) {
+    throw "BORE reticle position mismatch"
+}
+Assert-Stick ([UnityEngine.Vector3]$boreArgs[6]) $parentUp 'BORE reticle uses parentUp'
+
+# 5. AIM-120 / AIM-260 air-to-air radar lock eligibility: reject GND mode & surface roles
+$aaValid = $agLogic.GetMethod('IsAirToAirRadarTargetValid', $staticFlags)
+$rolesType = [Actor+Roles]
+$roleAir = [Enum]::Parse($rolesType, 'Air')
+$roleMissile = [Enum]::Parse($rolesType, 'Missile')
+$roleGround = [Enum]::Parse($rolesType, 'Ground')
+$roleArmor = [Enum]::Parse($rolesType, 'GroundArmor')
+$roleShip = [Enum]::Parse($rolesType, 'Ship')
+$roleNone = [Enum]::Parse($rolesType, 'None')
+
+Assert-Bool ([bool]$aaValid.Invoke($null, @($true, $roleGround, $true, $false))) $false 'GND Ground lock invalid for AIM-120/260'
+Assert-Bool ([bool]$aaValid.Invoke($null, @($true, $roleArmor, $true, $false))) $false 'GND GroundArmor lock invalid for AIM-120/260'
+Assert-Bool ([bool]$aaValid.Invoke($null, @($true, $roleShip, $true, $false))) $false 'GND Ship lock invalid for AIM-120/260'
+Assert-Bool ([bool]$aaValid.Invoke($null, @($false, $roleGround, $true, $false))) $false 'AIR surface Ground lock invalid for AIM-120/260'
+Assert-Bool ([bool]$aaValid.Invoke($null, @($false, $roleAir, $true, $false))) $true 'AIR Air target valid for AIM-120/260'
+Assert-Bool ([bool]$aaValid.Invoke($null, @($false, $roleMissile, $true, $false))) $true 'AIR Missile target valid for AIM-120/260'
+Assert-Bool ([bool]$aaValid.Invoke($null, @($false, $roleNone, $false, $true))) $true 'AIR DRFM decoy target engages realistically'
+Write-Output 'F22 AIR STT lock, boresight recovery & A/A radar lock gating passed.'
