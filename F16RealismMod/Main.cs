@@ -28,7 +28,7 @@ namespace F16RealismMod
         public void Awake()
         {
             Instance = this;
-            Log("Awake - F-16C Block 50+ realism loadout expansion (AIM-120D, GBU-38 x1, GBU-53 x4, CBU-97 x2) + Auto-GCAS active.");
+            Log("Awake - F-16C/D Block 70/72 (F-16V) realism upgrade active (AN/APG-83 SABR AESA + GPU SAR/LPI, internal AN/ALQ-254(V)1 Viper Shield EW, fused CPD HSD/TSD, Legion Pod IRST21, F110/F100 propulsion & 450-gal CFTs, Block 70/72 weapons, Auto-GCAS/ACAS/Deep-Stall).");
 
             try
             {
@@ -44,7 +44,14 @@ namespace F16RealismMod
         {
             Log("Unloading F16RealismMod.");
             Aim9XRealismPatch.Cleanup();
+            F16WeaponGuidancePatch.Cleanup();
             AutoGcasRegistry.Cleanup();
+            ViperCpdSmsPatch.Cleanup();
+            ViperHsdTsdPatch.Cleanup();
+
+            F16IrstSystem.Cleanup();
+            ViperShieldEwPatch.Cleanup();
+            AnApg83RadarPatch.Cleanup();
             F16LoadoutPatch.Cleanup();
         }
     }

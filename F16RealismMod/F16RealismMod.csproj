@@ -48,6 +48,10 @@
       <HintPath>$(VtolManaged)\UnityEngine.PhysicsModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="UnityEngine.AudioModule">
+      <HintPath>$(VtolManaged)\UnityEngine.AudioModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="UnityEngine.UI">
       <HintPath>$(VtolManaged)\UnityEngine.UI.dll</HintPath>
       <Private>false</Private>

@@ -8,7 +8,7 @@ using UnityEngine.UI;
 namespace F16RealismMod
 {
     /// <summary>
-    /// Predictive Auto-GCAS (Automatic Ground Collision Avoidance System) for the F-16C Block 50+ Viper.
+    /// Predictive Auto-GCAS + Auto-ACAS + Auto Deep-Stall Recovery for the F-16C/D Block 70/72 Viper.
     ///
     /// Modeled after the USAF / AFRL / Lockheed Martin F-16 Auto-GCAS (the first operational fighter
     /// Auto-GCAS, fielded on F-16C/D Block 40/50 in 2014):
@@ -160,6 +160,95 @@ namespace F16RealismMod
         }
     }
 
+    /// <summary>
+    /// Pure-managed 3D Closest Point of Approach (CPA) solver for Block 70/72 Auto-ACAS
+    /// (Automatic Air Collision Avoidance System) and Block 60/70 Auto Deep-Stall Recovery.
+    /// </summary>
+    internal static class F16AcasLogic
+    {
+        internal const float LookaheadSec = 4.5f;
+        internal const float WarningTimeSec = 3.0f;
+        internal const float WarningDistMeters = 95.0f;
+        internal const float TriggerTimeSec = 1.6f;
+        internal const float TriggerDistMeters = 42.0f;
+        internal const float MinClosingSpeedMs = 18.0f;
+        internal const float DeepStallEnterAoaDeg = 42.0f;
+        internal const float DeepStallExitAoaDeg = 22.0f;
+        internal const float DeepStallMaxIasMs = 62.0f;
+
+        /// <summary>
+        /// Computes 3D Closest Point of Approach between ownship and another aircraft within [0, maxLookaheadSec].
+        /// Returns true if closing faster than MinClosingSpeedMs and CPA occurs ahead in time.
+        /// </summary>
+        internal static bool ComputeCpa(
+            Vector3 ownPos,
+            Vector3 ownVel,
+            Vector3 otherPos,
+            Vector3 otherVel,
+            float maxLookaheadSec,
+            out float timeToCpaSec,
+            out float minDistMeters,
+            out Vector3 separationAtCpa)
+        {
+            Vector3 relPos = otherPos - ownPos;
+            Vector3 relVel = otherVel - ownVel;
+            float relVelSqr = relVel.sqrMagnitude;
+            float curDist = relPos.magnitude;
+
+            if (curDist < 1f)
+            {
+                timeToCpaSec = 0f;
+                minDistMeters = curDist;
+                separationAtCpa = -relPos;
+                return true;
+            }
+
+            // Positive closing speed when moving toward each other (relPos . relVel < 0)
+            float closingSpeed = -Vector3.Dot(relPos, relVel) / curDist;
+            if (closingSpeed < MinClosingSpeedMs || relVelSqr < 1e-3f)
+            {
+                timeToCpaSec = 99f;
+                minDistMeters = curDist;
+                separationAtCpa = Vector3.zero;
+                return false;
+            }
+
+            float t = Mathf.Clamp(-Vector3.Dot(relPos, relVel) / relVelSqr, 0f, maxLookaheadSec);
+            Vector3 relAtCpa = relPos + relVel * t;
+            timeToCpaSec = t;
+            minDistMeters = relAtCpa.magnitude;
+            // Vector pointing AWAY from the conflicting aircraft at CPA
+            separationAtCpa = -relAtCpa;
+            return true;
+        }
+
+        internal static bool ShouldTriggerAcasRecovery(float timeToCpaSec, float minDistMeters)
+        {
+            return timeToCpaSec >= 0.05f && timeToCpaSec <= TriggerTimeSec && minDistMeters <= TriggerDistMeters;
+        }
+
+        internal static bool ShouldTriggerAcasWarning(float timeToCpaSec, float minDistMeters)
+        {
+            return timeToCpaSec >= 0.05f && timeToCpaSec <= WarningTimeSec && minDistMeters <= WarningDistMeters;
+        }
+
+        internal static bool ShouldEngageDeepStallRecovery(
+            float absAoaDeg,
+            float indicatedAirspeedMs,
+            bool isLanded,
+            bool gearRetracted)
+        {
+            return !isLanded && gearRetracted &&
+                   absAoaDeg >= DeepStallEnterAoaDeg &&
+                   indicatedAirspeedMs <= DeepStallMaxIasMs;
+        }
+
+        internal static bool ShouldReleaseDeepStallRecovery(float absAoaDeg, float indicatedAirspeedMs)
+        {
+            return absAoaDeg <= DeepStallExitAoaDeg || indicatedAirspeedMs >= 85.0f;
+        }
+    }
+
     internal sealed class AutoGcasController : MonoBehaviour
     {
         private enum GcasMode
@@ -175,6 +264,14 @@ namespace F16RealismMod
             Warning,
             Recovering,
             BlendOut
+        }
+
+        private enum RecoveryCause
+        {
+            None,
+            TerrainGcas,
+            AirCollisionAcas,
+            DeepStall
         }
 
         // Tuning constants (F-16C Block 50+)
@@ -199,6 +296,10 @@ namespace F16RealismMod
         private Transform localTf;
         private GcasMode gcasMode = GcasMode.Norm;
         private GcasState state = GcasState.Idle;
+        private RecoveryCause recoveryCause = RecoveryCause.None;
+        private Actor myActor;
+        private Vector3 acasEscapeWorldDir = Vector3.up;
+        private float acasWarningUntil;
 
         private FlightInfo flightInfo;
         private Rigidbody rb;
@@ -260,6 +361,7 @@ namespace F16RealismMod
 
         private void Initialize()
         {
+            myActor = GetComponent<Actor>();
             flightInfo = GetComponent<FlightInfo>() ?? GetComponentInChildren<FlightInfo>(true);
             rb = GetComponent<Rigidbody>();
             FlightAssist[] allFlightAssists = GetComponentsInChildren<FlightAssist>(true);
@@ -323,8 +425,11 @@ namespace F16RealismMod
             bindings.Clear();
             mainBinding = null;
             localTf = null;
+            myActor = null;
             flightInfo = null;
             rb = null;
+            recoveryCause = RecoveryCause.None;
+            acasWarningUntil = 0f;
             vtolAutoPilot = null;
             gearAnimator = null;
             flightWarnings = null;
@@ -352,10 +457,23 @@ namespace F16RealismMod
             root = null;
         }
 
+        private bool IsDeepStallArmed()
+        {
+            if (gcasMode == GcasMode.Off) return false;
+            if (Time.time < overrideCooldownUntil) return false;
+            if (flightInfo.isLanded) return false;
+            if (gearAnimator != null && gearAnimator.GetCurrentState() != GearAnimator.GearStates.Retracted)
+                return false;
+            if (mainFlightAssist != null && !mainFlightAssist.assistEnabled)
+                return false;
+            return true;
+        }
+
         internal void ApplyToFlightAssistBeforeFixedUpdate(AssistBinding binding)
         {
             if (!IsOverridingControls) return;
-            if (!IsArmed() || BlendFinished())
+            bool armedNow = recoveryCause == RecoveryCause.DeepStall ? IsDeepStallArmed() : IsArmed();
+            if (!armedNow || BlendFinished())
             {
                 ReturnControl();
                 return;
@@ -381,6 +499,7 @@ namespace F16RealismMod
                 }
             }
             state = GcasState.Idle;
+            recoveryCause = RecoveryCause.None;
             overridePushTimer = 0f;
             StopPullUpWarning();
         }
@@ -394,7 +513,10 @@ namespace F16RealismMod
 
             if (state == GcasState.Recovering)
             {
-                if (lastPilotStick.x > PilotOverridePushThreshold)
+                bool pilotOverrideStick = recoveryCause == RecoveryCause.DeepStall
+                    ? (-lastPilotStick.x > PilotOverridePushThreshold)
+                    : (lastPilotStick.x > PilotOverridePushThreshold);
+                if (pilotOverrideStick)
                 {
                     overridePushTimer += Time.fixedDeltaTime;
                     if (overridePushTimer >= PilotOverrideHoldSec)
@@ -415,6 +537,31 @@ namespace F16RealismMod
 
             if (BlendFinished()) ReturnControl();
 
+            // Auto Deep-Stall Recovery works even below MinArmedSpeedMs (deep stall occurs at low IAS < 120 kt)
+            bool gearRetracted = gearAnimator == null || gearAnimator.GetCurrentState() == GearAnimator.GearStates.Retracted;
+            bool canAutoProtect = IsDeepStallArmed();
+
+            if (canAutoProtect && state == GcasState.Recovering && recoveryCause == RecoveryCause.DeepStall)
+            {
+                if (F16AcasLogic.ShouldReleaseDeepStallRecovery(Mathf.Abs(flightInfo.aoa), flightInfo.indicatedAirspeed) &&
+                    (Time.time - recoveryStartTime) >= MinRecoveryDurationSec)
+                {
+                    BeginBlendOut();
+                }
+                else
+                {
+                    UpdateDeepStallRecoveryCommand();
+                }
+                return;
+            }
+
+            if (canAutoProtect && state != GcasState.Recovering &&
+                F16AcasLogic.ShouldEngageDeepStallRecovery(Mathf.Abs(flightInfo.aoa), flightInfo.indicatedAirspeed, flightInfo.isLanded, gearRetracted))
+            {
+                EngageDeepStallRecovery();
+                return;
+            }
+
             if (!IsArmed())
             {
                 if (state != GcasState.Idle) ReturnControl();
@@ -426,11 +573,19 @@ namespace F16RealismMod
             {
                 nextPredictTime = Time.time + PredictIntervalSec;
                 EvaluatePredictiveEnvelope();
+                // Auto-ACAS runs whenever Auto-GCAS is not actively pulling away from terrain
+                if (recoveryCause != RecoveryCause.TerrainGcas)
+                    EvaluateAutoAcas();
             }
 
             if (state == GcasState.Recovering)
             {
-                UpdateRecoveryCommand();
+                if (recoveryCause == RecoveryCause.AirCollisionAcas)
+                    UpdateAcasRecoveryCommand();
+                else if (recoveryCause == RecoveryCause.DeepStall)
+                    UpdateDeepStallRecoveryCommand();
+                else
+                    UpdateRecoveryCommand();
             }
         }
 
@@ -509,7 +664,15 @@ namespace F16RealismMod
             float marginNow = SimulateRecoveryClearance(0f);
             currentMinMargin = marginNow;
 
-            if (state == GcasState.Recovering)
+            // Terrain Auto-GCAS always preempts Auto-ACAS or Deep-Stall if ground margin hits zero
+            if (marginNow <= 0f && state == GcasState.Recovering && recoveryCause != RecoveryCause.TerrainGcas)
+            {
+                timeToAvailSec = 0f;
+                EngageRecovery();
+                return;
+            }
+
+            if (state == GcasState.Recovering && recoveryCause == RecoveryCause.TerrainGcas)
             {
                 timeToAvailSec = 0f;
 
@@ -768,6 +931,7 @@ namespace F16RealismMod
         private void EngageRecovery()
         {
             state = GcasState.Recovering;
+            recoveryCause = RecoveryCause.TerrainGcas;
             recoveryStartTime = Time.time;
             overridePushTimer = 0f;
             smoothedPullStick = Mathf.Clamp01(-lastPilotStick.x);
@@ -835,6 +999,145 @@ namespace F16RealismMod
 
             if (mainFlightAssist != null)
                 mainFlightAssist.SetBrakes(0f);
+        }
+
+        private void EvaluateAutoAcas()
+        {
+            if (myActor == null || !myActor.alive || rb == null) return;
+            TargetManager tm = TargetManager.instance;
+            if (tm == null || tm.allActors == null) return;
+
+            Vector3 ownPos = rb.position;
+            Vector3 ownVel = rb.velocity;
+            float bestT = 99f;
+            float bestMinDist = 9999f;
+            Vector3 bestSep = Vector3.up;
+            bool threatFound = false;
+
+            for (int i = 0; i < tm.allActors.Count; i++)
+            {
+                Actor other = tm.allActors[i];
+                if (other == null || other == myActor || !other.alive || !other.gameObject.activeInHierarchy)
+                    continue;
+                Actor.Roles role = other.finalCombatRole != Actor.Roles.None ? other.finalCombatRole : other.role;
+                if (role != Actor.Roles.Air) continue;
+                if (other.velocity.sqrMagnitude < 25f * 25f) continue; // ignore parked aircraft on runway/carrier
+
+                Vector3 dPos = other.position - ownPos;
+                if (dPos.sqrMagnitude > 1600f * 1600f) continue;
+
+                float tCpa, minDist;
+                Vector3 sep;
+                if (!F16AcasLogic.ComputeCpa(ownPos, ownVel, other.position, other.velocity, F16AcasLogic.LookaheadSec,
+                        out tCpa, out minDist, out sep))
+                    continue;
+
+                if (minDist < bestMinDist)
+                {
+                    bestMinDist = minDist;
+                    bestT = tCpa;
+                    bestSep = sep;
+                    threatFound = true;
+                }
+            }
+
+            if (state == GcasState.Recovering && recoveryCause == RecoveryCause.AirCollisionAcas)
+            {
+                if ((Time.time - recoveryStartTime) >= MinRecoveryDurationSec &&
+                    (!threatFound || bestMinDist > F16AcasLogic.WarningDistMeters * 0.85f || bestT > F16AcasLogic.WarningTimeSec))
+                {
+                    BeginBlendOut();
+                }
+                else if (threatFound)
+                {
+                    acasEscapeWorldDir = ChooseSafeAcasEscapeDir(bestSep);
+                }
+                return;
+            }
+
+            if (!threatFound) return;
+
+            if (F16AcasLogic.ShouldTriggerAcasRecovery(bestT, bestMinDist))
+            {
+                EngageAcasRecovery(ChooseSafeAcasEscapeDir(bestSep), bestMinDist, bestT);
+            }
+            else if (F16AcasLogic.ShouldTriggerAcasWarning(bestT, bestMinDist))
+            {
+                acasWarningUntil = Time.time + 0.35f;
+            }
+        }
+
+        private Vector3 ChooseSafeAcasEscapeDir(Vector3 separationAtCpa)
+        {
+            Vector3 dir = separationAtCpa.sqrMagnitude > 1e-3f ? separationAtCpa.normalized : Vector3.up;
+            // Bias escape away from terrain when flying below 400 m AGL
+            if (flightInfo != null && flightInfo.radarAltitude < 400f && dir.y < 0.25f)
+            {
+                dir.y = 0.55f;
+                dir.Normalize();
+            }
+            return dir;
+        }
+
+        private void EngageAcasRecovery(Vector3 escapeDir, float minDist, float tCpa)
+        {
+            state = GcasState.Recovering;
+            recoveryCause = RecoveryCause.AirCollisionAcas;
+            recoveryStartTime = Time.time;
+            overridePushTimer = 0f;
+            acasEscapeWorldDir = escapeDir;
+            smoothedPullStick = Mathf.Clamp01(-lastPilotStick.x);
+            smoothedRollStick = Mathf.Clamp(lastPilotStick.z, -1f, 1f);
+            if (vtolAutoPilot != null) vtolAutoPilot.AllOff();
+            StartPullUpWarning();
+            UpdateAcasRecoveryCommand();
+            Main.Log("F-16C Auto-ACAS ENGAGED (minDist=" + Mathf.RoundToInt(minDist) + "m, tCPA=" + tCpa.ToString("0.1") + "s).");
+        }
+
+        private void UpdateAcasRecoveryCommand()
+        {
+            float dt = Time.fixedDeltaTime;
+            Vector3 fwd = transform.forward;
+            Vector3 desiredLift = Vector3.ProjectOnPlane(acasEscapeWorldDir, fwd);
+            if (desiredLift.sqrMagnitude < 0.01f) desiredLift = Vector3.ProjectOnPlane(Vector3.up, fwd);
+            desiredLift.Normalize();
+
+            float sinErr = Vector3.Dot(Vector3.Cross(transform.up, desiredLift), fwd);
+            float cosErr = Vector3.Dot(transform.up, desiredLift);
+            float rollErrDeg = Mathf.Atan2(sinErr, cosErr) * Mathf.Rad2Deg;
+
+            float desiredRoll = Mathf.Clamp(rollErrDeg / 26f, -1f, 1f);
+            smoothedRollStick = Mathf.MoveTowards(smoothedRollStick, desiredRoll, 5.0f * dt);
+
+            float pullAuth = Mathf.InverseLerp(80f, 25f, Mathf.Abs(rollErrDeg));
+            float desiredPull = 0.65f * pullAuth;
+            smoothedPullStick = Mathf.MoveTowards(smoothedPullStick, desiredPull, 2.8f * dt);
+            activeRecoveryCmd = new Vector3(-smoothedPullStick, 0f, smoothedRollStick);
+        }
+
+        private void EngageDeepStallRecovery()
+        {
+            state = GcasState.Recovering;
+            recoveryCause = RecoveryCause.DeepStall;
+            recoveryStartTime = Time.time;
+            overridePushTimer = 0f;
+            smoothedPullStick = 0f;
+            smoothedRollStick = 0f;
+            if (vtolAutoPilot != null) vtolAutoPilot.AllOff();
+            if (mainFlightAssist != null) mainFlightAssist.SetBrakes(0f);
+            UpdateDeepStallRecoveryCommand();
+            Main.Log("F-16C Block 70 Auto Deep-Stall Recovery ENGAGED (AoA=" + Mathf.RoundToInt(flightInfo.aoa) + " deg).");
+        }
+
+        private void UpdateDeepStallRecoveryCommand()
+        {
+            float dt = Time.fixedDeltaTime;
+            float rollErr = GetSignedRollErrorDeg();
+            float desiredRoll = Mathf.Clamp(rollErr / 40f, -0.5f, 0.5f);
+            smoothedRollStick = Mathf.MoveTowards(smoothedRollStick, desiredRoll, 3.0f * dt);
+            // Pitch nose down (+X stick) smoothly to break deep-stall hang
+            float noseDown = flightInfo != null && flightInfo.aoa < 0f ? -0.65f : 0.72f;
+            activeRecoveryCmd = new Vector3(noseDown, 0f, smoothedRollStick);
         }
 
         private void BeginBlendOut()
@@ -1110,7 +1413,13 @@ namespace F16RealismMod
                 }
                 else if (state == GcasState.Recovering)
                 {
-                    msg = "AUTO GCAS";
+                    if (recoveryCause == RecoveryCause.AirCollisionAcas) msg = "AUTO ACAS";
+                    else if (recoveryCause == RecoveryCause.DeepStall) msg = "DEEP STALL";
+                    else msg = "AUTO GCAS";
+                }
+                else if (Time.time < acasWarningUntil)
+                {
+                    msg = "TRAFFIC";
                 }
                 else if (Time.time < statusFlashUntil)
                 {
