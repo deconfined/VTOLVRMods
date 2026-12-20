@@ -1,0 +1,11 @@
+{
+  "$schema": "https://gitlab.com/vtolvr-mods/ModLoader/-/raw/release/schema.json",
+  "Title": "AH-94 Dragonfly FMC & Center-Stick Stability Mod",
+  "Description": "Makes the AH-94 Dragonfly handle like a modern Apache (AH-64D/E FMC) instead of a twitchy 8-degree center-stick PIO trap. Widens center-stick cyclic throw from +-8 deg to +-18 deg (cyclable 18/24/12/8 deg on OPT->R1), defaults cockpit SAS to FULL, adds exponential input shaping with VR hover deadzones, tunes FlightAssist rate PIDs with real derivative damping and integral trim authority, adds collective-to-tail-rotor torque feedforward + aerodynamic turn coordination, and provides Apache-style Attitude Hold & low-speed Heading Hold (cyclable ACAH / SAS / RAW on OPT->L1). Yields cleanly to VTOL VR's Hover/Alt/Hdg/Nav autopilot and restores everything on unload.",
+  "MetaData": {
+    "DllName": "AH94StabilityMod.dll",
+    "AllowLoadOnStart": true,
+    "ShowOnMainList": true,
+    "DllHash": ""
+  }
+}
