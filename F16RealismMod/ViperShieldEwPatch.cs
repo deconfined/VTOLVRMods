@@ -137,6 +137,10 @@ namespace F16RealismMod
     {
         private static readonly System.Reflection.MethodInfo ReIndexJammersMethod =
             AccessTools.Method(typeof(ElectronicWarfareController), "ReIndexJammers");
+        private static readonly System.Reflection.MethodInfo AddListenersMethod =
+            AccessTools.Method(typeof(ElectronicWarfareController), "AddListeners", new[] { typeof(RadarJammer.JTransmitter) });
+        private static readonly System.Reflection.MethodInfo EnsureTransmitterSelectedMethod =
+            AccessTools.Method(typeof(ElectronicWarfareController), "EnsureTransmitterSelected");
 
         private struct ThreatCandidate
         {
@@ -255,6 +259,10 @@ namespace F16RealismMod
             tsc = localTf.GetComponentInChildren<TacticalSituationController>(true);
             wm = f16Root.GetComponent<WeaponManager>();
             jammerActor = f16Root.GetComponentInChildren<JammerActor>(true);
+            if (jammerActor == null && ewCon != null)
+                jammerActor = ewCon.jActor;
+            if (jammerActor == null)
+                jammerActor = f16Root.AddComponent<JammerActor>();
 
             // 1. Enable simultaneous APG-83 radar + EW jamming (no radar blanking)
             if (ewCon != null)
@@ -310,7 +318,23 @@ namespace F16RealismMod
                     ewCon.onboardJammers = new List<RadarJammer>();
                 if (!ewCon.onboardJammers.Contains(internalJammer))
                     ewCon.onboardJammers.Add(internalJammer);
-                ReIndexJammersMethod?.Invoke(ewCon, null);
+
+                // ElectronicWarfareController.Start() may already have run on frame 0 before SetupAfterFrame;
+                // register into allJammers and wire transmitter listeners so EW telemetry/events stay live.
+                if (ewCon.allJammers != null && !ewCon.allJammers.Contains(internalJammer))
+                {
+                    ewCon.allJammers.Add(internalJammer);
+                    if (internalJammer.transmitters != null)
+                    {
+                        for (int i = 0; i < internalJammer.transmitters.Length; i++)
+                        {
+                            if (internalJammer.transmitters[i] != null)
+                                try { AddListenersMethod?.Invoke(ewCon, new object[] { internalJammer.transmitters[i] }); } catch { }
+                        }
+                    }
+                }
+                try { ReIndexJammersMethod?.Invoke(ewCon, null); } catch { }
+                try { EnsureTransmitterSelectedMethod?.Invoke(ewCon, null); } catch { }
             }
 
             // 4. Build dedicated "EW" MFD page on MFDHome -> T3
@@ -375,15 +399,46 @@ namespace F16RealismMod
             RadarJammer.JTransmitter tx = internalJammer.transmitters[txIdx];
             if (tx == null) return false;
 
+            if (tx.isTransmitting)
+                try { internalJammer.StopJam(txIdx); } catch { }
+
             Actor.Roles role = info.actor.finalCombatRole != Actor.Roles.None ? info.actor.finalCombatRole : info.actor.role;
             EMBands band = ViperShieldLogic.ClassifyBand(info.radarFrequency, role == Actor.Roles.Air, role == Actor.Roles.Ship);
+            RadarJammer.TransmitModes desiredMode = txIdx == 0 ? tx0PreferredMode : tx1PreferredMode;
+
+            // Prefer ARAD target mode when the emitter is active on RWR (supports both DRFM & NOISE even
+            // without own-ship radar track); fall back to TSD target mode otherwise (NOISE if !info.radar).
+            string rwrSym = FindActiveRwrSymbol(info.actor);
             tx.SetEMBand(band);
-            tx.mode = txIdx == 0 ? tx0PreferredMode : tx1PreferredMode;
             tx.power = 1.0f;
-            tx.SetTSDTarget(info, false);
+            if (rwrSym != null)
+            {
+                tx.mode = desiredMode;
+                tx.SetARADTarget(info.actor, rwrSym, false);
+            }
+            else
+            {
+                tx.mode = (desiredMode == RadarJammer.TransmitModes.DRFM && !info.radar)
+                    ? RadarJammer.TransmitModes.NOISE
+                    : desiredMode;
+                tx.SetTSDTarget(info, false);
+            }
+
             internalJammer.BeginJam(txIdx);
             RefreshEwPageDisplay();
             return true;
+        }
+
+        private string FindActiveRwrSymbol(Actor target)
+        {
+            if (rwr == null || rwr.contacts == null || target == null) return null;
+            for (int i = 0; i < rwr.contacts.Length; i++)
+            {
+                ModuleRWR.RWRContact c = rwr.contacts[i];
+                if (c != null && c.active && c.radarActor == target)
+                    return string.IsNullOrEmpty(c.radarSymbol) ? target.actorName : c.radarSymbol;
+            }
+            return null;
         }
 
         internal void StopAllJamming()
@@ -729,6 +784,10 @@ namespace F16RealismMod
                 {
                     ThreatCandidate threat = sortedThreats[t];
                     RadarJammer.TransmitModes desiredMode = ViperShieldLogic.SelectTransmitMode(shieldMode, threat.IsLocked);
+                    bool targetOrModeChanged = tx.isTransmitting && (tx.aradTarget != threat.Actor || tx.mode != desiredMode || tx.emBand != threat.Band);
+                    if (targetOrModeChanged)
+                        try { internalJammer.StopJam(t); } catch { }
+
                     tx.SetEMBand(threat.Band);
                     tx.mode = desiredMode;
                     tx.power = 1.0f;
@@ -914,9 +973,10 @@ namespace F16RealismMod
 
             if (ewCon != null)
             {
-                if (internalJammer != null && ewCon.onboardJammers != null)
+                if (internalJammer != null)
                 {
-                    ewCon.onboardJammers.Remove(internalJammer);
+                    if (ewCon.onboardJammers != null) ewCon.onboardJammers.Remove(internalJammer);
+                    if (ewCon.allJammers != null) ewCon.allJammers.Remove(internalJammer);
                     try { ReIndexJammersMethod?.Invoke(ewCon, null); } catch { }
                 }
                 if (savedEw)

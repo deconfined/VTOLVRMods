@@ -222,6 +222,84 @@ namespace F16RealismMod
             if (a.parentActor != null && b.parentActor != null && a.parentActor == b.parentActor) return true;
             return false;
         }
+
+        internal static string FormatCompactRange(float distMeters, MeasurementManager.DistanceModes mode, out string unitSuffix)
+        {
+            float d = Mathf.Max(0f, distMeters);
+            float val;
+            if (mode == MeasurementManager.DistanceModes.Meters)
+            {
+                val = d / 1000f;
+                unitSuffix = "KM";
+            }
+            else if (mode == MeasurementManager.DistanceModes.Miles)
+            {
+                val = d / 1609.344f;
+                unitSuffix = "MI";
+            }
+            else
+            {
+                val = d / 1852f;
+                unitSuffix = "NM";
+            }
+
+            if (val < 9.95f)
+                return Mathf.Max(0.1f, val).ToString("0.0");
+            return Mathf.RoundToInt(val).ToString();
+        }
+
+        internal static string FormatCompactSourceCode(string srcTag)
+        {
+            if (string.IsNullOrEmpty(srcTag)) return "T";
+            switch (srcTag.ToUpperInvariant())
+            {
+                case "AESA": return "A";
+                case "IRST": return "I";
+                case "TGP": return "T";
+                case "L16": return "L";
+                case "DRWR":
+                case "RWR": return "R";
+                case "FRND": return "F";
+                case "GPS": return "G";
+                default: return srcTag.Substring(0, 1).ToUpperInvariant();
+            }
+        }
+
+        /// <summary>
+        /// Right-margin fixed HUD data block readout (real F-16C/D Block 70 layout below altitude box),
+        /// e.g. "AESA 21NM" or "IRST 4.2NM".
+        /// </summary>
+        internal static string FormatHudRightBlockText(string srcTag, float distMeters, MeasurementManager.DistanceModes mode)
+        {
+            string unit;
+            string rng = FormatCompactRange(distMeters, mode, out unit);
+            string src = string.IsNullOrEmpty(srcTag) ? "TSD" : srcTag.ToUpperInvariant();
+            return src + " " + rng + unit;
+        }
+
+        /// <summary>
+        /// Compact Option-2 micro-tag shown tucked beneath the diamond ONLY when viewing off-boresight
+        /// outside the HUD combiner glass in JHMCS, e.g. "A 21" or "I 4.2".
+        /// </summary>
+        internal static string FormatOffBoresightMicroTag(string srcTag, float distMeters, MeasurementManager.DistanceModes mode)
+        {
+            string unit;
+            string rng = FormatCompactRange(distMeters, mode, out unit);
+            return FormatCompactSourceCode(srcTag) + " " + rng;
+        }
+
+        /// <summary>
+        /// Returns true only when JHMCS visor is active (unmasked) and the cue direction lies outside
+        /// the HUD combiner glass half-angle. Inside the HUD glass the diamond stays completely clean
+        /// because the fixed right-margin HUD block displays full source + range.
+        /// </summary>
+        internal static bool IsTargetOffHudBoresight(Vector3 cueDir, Vector3 hudForward, bool isMasked, float hudHalfAngleDeg)
+        {
+            if (isMasked) return false;
+            if (cueDir.sqrMagnitude < 1e-6f || hudForward.sqrMagnitude < 1e-6f) return false;
+            float limit = hudHalfAngleDeg > 1f ? hudHalfAngleDeg : 11.5f;
+            return Vector3.Angle(hudForward.normalized, cueDir.normalized) > limit;
+        }
     }
 
     /// <summary>
@@ -388,6 +466,8 @@ namespace F16RealismMod
         private GameObject hudCueHostileObj;
         private GameObject hudCueFriendlyObj;
         private Text hudCueText;
+        private GameObject hudTargetDataRoot;
+        private Text hudTargetDataText;
 
         public void InitializeForVehicle(GameObject f16Root)
         {
@@ -801,11 +881,17 @@ namespace F16RealismMod
 
                     if (hudCueText != null)
                     {
+                        RectTransform trt = hudCueText.rectTransform;
+                        trt.anchoredPosition = new Vector2(0f, -9.2f);
+                        trt.sizeDelta = new Vector2(96f, 24f);
+                        trt.localScale = new Vector3(0.155f, 0.155f, 0.155f);
                         hudCueText.horizontalOverflow = HorizontalWrapMode.Overflow;
                         hudCueText.verticalOverflow = VerticalWrapMode.Overflow;
-                        hudCueText.alignment = TextAnchor.MiddleLeft;
+                        hudCueText.alignment = TextAnchor.UpperCenter;
+                        hudCueText.gameObject.SetActive(false);
                     }
                     hudCueRoot.SetActive(false);
+                    BuildHudTargetDataBlock(localTf);
                     return;
                 }
 
@@ -833,26 +919,98 @@ namespace F16RealismMod
 
                 GameObject tGo = new GameObject("CueLabel", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
                 tGo.layer = cueParent.gameObject.layer;
-                RectTransform trt = tGo.GetComponent<RectTransform>();
-                trt.SetParent(cueRt, false);
-                trt.anchoredPosition = new Vector2(14.6f, -2.9f);
-                trt.sizeDelta = new Vector2(120f, 38f);
-                trt.localScale = new Vector3(0.28f, 0.28f, 0.28f);
+                RectTransform trt2 = tGo.GetComponent<RectTransform>();
+                trt2.SetParent(cueRt, false);
+                trt2.anchoredPosition = new Vector2(0f, -9.2f);
+                trt2.sizeDelta = new Vector2(96f, 24f);
+                trt2.localScale = new Vector3(0.155f, 0.155f, 0.155f);
                 hudCueText = tGo.GetComponent<Text>();
                 hudCueText.font = font;
                 hudCueText.material = mat;
                 hudCueText.color = hudCol;
                 hudCueText.fontSize = 24;
-                hudCueText.alignment = TextAnchor.MiddleLeft;
+                hudCueText.alignment = TextAnchor.UpperCenter;
                 hudCueText.horizontalOverflow = HorizontalWrapMode.Overflow;
                 hudCueText.verticalOverflow = VerticalWrapMode.Overflow;
                 hudCueText.raycastTarget = false;
+                tGo.SetActive(false);
 
                 hudCueRoot.SetActive(false);
+                BuildHudTargetDataBlock(localTf);
             }
             catch (Exception ex)
             {
                 Main.LogWarn("Could not build JHMCS TSD cue: " + ex.Message);
+            }
+        }
+
+        private void BuildHudTargetDataBlock(Transform localTf)
+        {
+            if (localTf == null || hudTargetDataRoot != null) return;
+            try
+            {
+                Transform collHud = localTf.Find("HUDCanvas/GlassMask/GlassMask (1)/HudParent/CollimatedHud");
+                if (collHud == null && hudRadarLock != null && hudRadarLock.transform.parent != null)
+                    collHud = hudRadarLock.transform.parent;
+                if (collHud == null) return;
+
+                Material hudMat = null;
+                Color hudColor = new Color(0.15f, 1f, 0.25f, 0.95f);
+                Transform velVec = collHud.Find("VelocityVector");
+                if (velVec != null)
+                {
+                    Image vvImg = velVec.GetComponent<Image>();
+                    if (vvImg != null)
+                    {
+                        hudMat = vvImg.material;
+                        hudColor = vvImg.color;
+                    }
+                }
+
+                Font hudFont = null;
+                Transform cwTextTf = collHud.Find("CollisionWarning/Text");
+                if (cwTextTf != null)
+                {
+                    Text cwText = cwTextTf.GetComponent<Text>();
+                    if (cwText != null)
+                    {
+                        hudFont = cwText.font;
+                        if (hudMat == null) hudMat = cwText.material;
+                    }
+                }
+                if (hudFont == null)
+                {
+                    Text anyText = collHud.GetComponentInChildren<Text>(true);
+                    if (anyText != null) hudFont = anyText.font;
+                }
+
+                hudTargetDataRoot = new GameObject("F16_HudTargetDataBlock");
+                hudTargetDataRoot.layer = collHud.gameObject.layer;
+                RectTransform rt = hudTargetDataRoot.AddComponent<RectTransform>();
+                rt.SetParent(collHud, false);
+                // Right HUD margin directly below AltBox (314, 51), clear of DLZ (x=219) and VerticalVel (y=-211).
+                rt.anchoredPosition = new Vector2(314f, -58f);
+                rt.localPosition = new Vector3(314f, -58f, 0f);
+                rt.localRotation = Quaternion.identity;
+                rt.localScale = Vector3.one;
+                rt.sizeDelta = new Vector2(160f, 34f);
+
+                hudTargetDataText = hudTargetDataRoot.AddComponent<Text>();
+                hudTargetDataText.font = hudFont;
+                if (hudMat != null) hudTargetDataText.material = hudMat;
+                hudTargetDataText.color = hudColor;
+                hudTargetDataText.fontSize = 24;
+                hudTargetDataText.alignment = TextAnchor.MiddleCenter;
+                hudTargetDataText.horizontalOverflow = HorizontalWrapMode.Overflow;
+                hudTargetDataText.verticalOverflow = VerticalWrapMode.Overflow;
+                hudTargetDataText.raycastTarget = false;
+                hudTargetDataText.text = string.Empty;
+
+                hudTargetDataRoot.SetActive(false);
+            }
+            catch (Exception ex)
+            {
+                Main.LogWarn("Could not build HUD right-margin target data block: " + ex.Message);
             }
         }
 
@@ -1673,7 +1831,31 @@ namespace F16RealismMod
             if (sel == null || sel.actor == null || !sel.actor.alive)
             {
                 if (hudCueRoot.activeSelf) hudCueRoot.SetActive(false);
+                if (hudTargetDataRoot != null && hudTargetDataRoot.activeSelf) hudTargetDataRoot.SetActive(false);
                 return;
+            }
+
+            Vector3 targetPos = sel.estimatedPosition;
+            bool friendly = sel.actor.team == myActor.team;
+            float dist = Vector3.Distance(myActor.position, targetPos);
+            bool hasOwnAesa = !friendly && F16IrstController.HasActiveOwnRadarTrack(radarUI, sel.actor);
+            OpticalTargeter cueTgp = tsc.opticalTargeter;
+            bool hasTgpLock = cueTgp != null && cueTgp.powered && cueTgp.locked && cueTgp.lockedActor == sel.actor;
+            bool isIrst = !friendly && !hasOwnAesa && !hasTgpLock &&
+                          irst != null && irst.HasRecentPassiveTrack(sel.actor.actorID) &&
+                          sel.bestSource == TacticalSituationController.DataSources.Optical;
+            string srcTag = friendly
+                ? "FRND"
+                : ViperHsdLogic.FormatSourceTag(sel.bestSource, hasOwnAesa, hasTgpLock, isIrst, sel.isLocalSensor);
+            MeasurementManager.DistanceModes distMode = measurements != null
+                ? measurements.distanceMode
+                : MeasurementManager.DistanceModes.NautMiles;
+
+            // Always update the fixed Block 70 right-margin HUD target data block (below AltBox)
+            if (hudTargetDataRoot != null && hudTargetDataText != null)
+            {
+                hudTargetDataText.text = ViperHsdLogic.FormatHudRightBlockText(srcTag, dist, distMode);
+                if (!hudTargetDataRoot.activeSelf) hudTargetDataRoot.SetActive(true);
             }
 
             // Avoid doubling up on top of the native HUDRadarLock STT box when the SAME actor is hard-locked on radar.
@@ -1694,7 +1876,6 @@ namespace F16RealismMod
                 depth = collHudUi.depth;
 
             Vector3 headPos = VRHead.position;
-            Vector3 targetPos = sel.estimatedPosition;
             Transform parentTf = hudCueRoot.transform.parent;
             Vector3 parentUp = parentTf != null ? parentTf.up : myActor.transform.up;
             bool isMasked = hudMaskToggler != null && hudMaskToggler.isMasked;
@@ -1724,26 +1905,21 @@ namespace F16RealismMod
             Quaternion cueRot = Quaternion.LookRotation(cueDir, parentUp);
             hudCueRoot.transform.SetPositionAndRotation(cuePos, cueRot);
 
-
-            bool friendly = sel.actor.team == myActor.team;
             if (hudCueHostileObj != null) hudCueHostileObj.SetActive(!friendly);
             if (hudCueFriendlyObj != null) hudCueFriendlyObj.SetActive(friendly);
 
             if (hudCueText != null)
             {
-                float dist = Vector3.Distance(myActor.position, targetPos);
-                bool hasOwnAesa = !friendly && F16IrstController.HasActiveOwnRadarTrack(radarUI, sel.actor);
-                OpticalTargeter cueTgp = tsc.opticalTargeter;
-                bool hasTgpLock = cueTgp != null && cueTgp.powered && cueTgp.locked && cueTgp.lockedActor == sel.actor;
-                bool isIrst = !friendly && !hasOwnAesa && !hasTgpLock &&
-                              irst != null && irst.HasRecentPassiveTrack(sel.actor.actorID) &&
-                              sel.bestSource == TacticalSituationController.DataSources.Optical;
-                string srcTag = ViperHsdLogic.FormatSourceTag(sel.bestSource, hasOwnAesa, hasTgpLock, isIrst, sel.isLocalSensor);
-
-                string dStr = measurements != null
-                    ? measurements.FormattedDistance(dist)
-                    : Mathf.RoundToInt(dist / 1000f) + "KM";
-                hudCueText.text = srcTag + " " + dStr;
+                // Keep diamond completely clean inside HUD glass; show compact Option-2 micro-tag ("A 21", "I 4.2")
+                // tucked underneath ONLY when target lies off-boresight in JHMCS.
+                float hudHalfAngle = (hudRadarLock.maxMaskedAngle > 1f && hudRadarLock.maxMaskedAngle < 25f)
+                    ? hudRadarLock.maxMaskedAngle
+                    : 11.5f;
+                bool showMicroTag = ViperHsdLogic.IsTargetOffHudBoresight(cueDir, hudRadarLock.transform.forward, isMasked, hudHalfAngle);
+                if (hudCueText.gameObject.activeSelf != showMicroTag)
+                    hudCueText.gameObject.SetActive(showMicroTag);
+                if (showMicroTag)
+                    hudCueText.text = ViperHsdLogic.FormatOffBoresightMicroTag(srcTag, dist, distMode);
             }
 
             if (hudCueRoot.activeSelf != isVisible)
@@ -2029,6 +2205,7 @@ namespace F16RealismMod
             tsdPage = null;
 
             if (hudCueRoot != null) { hudCueRoot.SetActive(false); Destroy(hudCueRoot); hudCueRoot = null; }
+            if (hudTargetDataRoot != null) { hudTargetDataRoot.SetActive(false); Destroy(hudTargetDataRoot); hudTargetDataRoot = null; hudTargetDataText = null; }
 
             if (ringSprite != null) Destroy(ringSprite);
             if (outerArcSprite != null) Destroy(outerArcSprite);
@@ -2085,17 +2262,23 @@ namespace F16RealismMod
         }
     }
 
+    // Avoids HarmonyX out/ref __state which throws PlatformNotSupportedException (Reflection.Emit)
+    // on VTOL VR Mod Loader's Unity Mono runtime and aborts Harmony.PatchAll().
     [HarmonyPatch(typeof(MFDAntiRadarAttackDisplay), "DeselectTarget")]
     internal static class MFDAntiRadarAttackDisplay_DeselectTarget_ViperHsd_Patch
     {
-        private static void Prefix(MFDAntiRadarAttackDisplay __instance, out Actor __state)
+        private static Actor pendingDeselectedActor;
+
+        private static void Prefix(MFDAntiRadarAttackDisplay __instance)
         {
-            __state = __instance != null ? __instance.selectedActor : null;
+            pendingDeselectedActor = __instance != null ? __instance.selectedActor : null;
         }
 
-        private static void Postfix(MFDAntiRadarAttackDisplay __instance, Actor __state)
+        private static void Postfix(MFDAntiRadarAttackDisplay __instance)
         {
-            try { ViperHsdTsdController.SyncAradSelectionToTsd(__instance, false, __state); }
+            Actor prev = pendingDeselectedActor;
+            pendingDeselectedActor = null;
+            try { ViperHsdTsdController.SyncAradSelectionToTsd(__instance, false, prev); }
             catch (Exception ex) { Main.LogError("Error syncing ARAD deselect to TSD: " + ex); }
         }
     }

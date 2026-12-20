@@ -28,6 +28,16 @@ namespace F16RealismMod
         internal const float CftRcsDelta = 0.08f;
         internal const float Cat1MaxG = 9.0f;
         internal const float Cat3MaxG = 6.2f;
+        internal const float MaxEngineSwapSurfaceSpeedMs = 2.5f;
+
+        /// <summary>
+        /// Engine variant swaps (Block 70 F110-GE-129 vs Block 72 F100-PW-229 EEP) are only permitted
+        /// while parked on the ramp or carrier deck — never during takeoff roll or in flight.
+        /// </summary>
+        internal static bool CanSwapEngineVariant(bool isLanded, float surfaceSpeedMs)
+        {
+            return isLanded && surfaceSpeedMs < MaxEngineSwapSurfaceSpeedMs;
+        }
 
         /// <summary>
         /// Computes aircraft fuel capacity, loaded mass (tonnes), and sea-level static TWR for clean
@@ -388,8 +398,13 @@ namespace F16RealismMod
 
         private F16PageButton engineToggleBtn;
         private UnityEvent optActivated;
+        private HUDMessages hudMessages;
+        private bool lastCanSwapEngine = true;
+        private float clearHudMsgTime;
         private float cachedStoreMass;
         private float nextStoreMassTime;
+
+        private const string EngineHudMsgKey = "F16_ENG_SWAP";
 
         public void InitializeForVehicle(GameObject f16Root)
         {
@@ -414,6 +429,9 @@ namespace F16RealismMod
             flightInfo = f16Root.GetComponent<FlightInfo>() ?? f16Root.GetComponentInChildren<FlightInfo>(true);
             flightAssist = f16Root.GetComponent<FlightAssist>();
             wm = f16Root.GetComponent<WeaponManager>();
+            if (wm != null && wm.vm != null)
+                hudMessages = wm.vm.hudMessages;
+            lastCanSwapEngine = CanSwapEngineNow();
 
             // Guarantee P0 repairs on live instance even if spawned early
             if (engine != null)
@@ -469,9 +487,18 @@ namespace F16RealismMod
             }
         }
 
+        private bool CanSwapEngineNow()
+        {
+            if (flightInfo == null) return true;
+            return F16AirframeLogic.CanSwapEngineVariant(flightInfo.isLanded, flightInfo.surfaceSpeed);
+        }
+
         private string GetEngineLabel()
         {
-            return activeVariant == F16EngineVariant.Block72Pw229 ? "B72 PW" : "B70 GE";
+            bool parked = CanSwapEngineNow();
+            if (activeVariant == F16EngineVariant.Block72Pw229)
+                return parked ? "B72 PW" : "PW LCK";
+            return parked ? "B70 GE" : "GE LCK";
         }
 
         private void RefreshEngineButton()
@@ -481,23 +508,59 @@ namespace F16RealismMod
             engineToggleBtn.Refresh();
         }
 
+        private void FlashEngineHudMessage(string text, float durationSec)
+        {
+            if (hudMessages == null && wm != null && wm.vm != null)
+                hudMessages = wm.vm.hudMessages;
+            if (hudMessages == null) return;
+            hudMessages.SetMessage(EngineHudMsgKey, text);
+            clearHudMsgTime = Time.time + durationSec;
+        }
+
         public void ToggleEngineVariant()
         {
             if (shutdown || engine == null) return;
+            if (!CanSwapEngineNow())
+            {
+                RefreshEngineButton();
+                FlashEngineHudMessage("ENGINE SWAP: PARKED ONLY", 2.5f);
+                Main.Log("F-16 engine swap blocked while taxiing or airborne.");
+                return;
+            }
+
             activeVariant = (activeVariant == F16EngineVariant.Block70Ge129)
                 ? F16EngineVariant.Block72Pw229
                 : F16EngineVariant.Block70Ge129;
             F16EngineAndAirframePatch.SetSelectedVariant(activeVariant);
             F16EngineAndAirframePatch.ApplyVariantToEngine(engine, activeVariant);
             RefreshEngineButton();
-            Main.Log("F-16 propulsion switched to " +
-                     (activeVariant == F16EngineVariant.Block72Pw229 ? "Block 72 F100-PW-229 EEP" : "Block 70 F110-GE-129") + ".");
+            string label = activeVariant == F16EngineVariant.Block72Pw229
+                ? "Block 72 F100-PW-229 EEP"
+                : "Block 70 F110-GE-129";
+            FlashEngineHudMessage(activeVariant == F16EngineVariant.Block72Pw229
+                ? "ENGINE: B72 F100-PW-229"
+                : "ENGINE: B70 F110-GE-129", 2.0f);
+            Main.Log("F-16 propulsion switched to " + label + ".");
         }
 
         private void FixedUpdate()
         {
             if (!initialized || shutdown || flightAssist == null || flightInfo == null)
                 return;
+
+            if (clearHudMsgTime > 0f && Time.time >= clearHudMsgTime)
+            {
+                clearHudMsgTime = 0f;
+                if (hudMessages != null)
+                    hudMessages.RemoveMessage(EngineHudMsgKey);
+            }
+
+            bool canSwap = CanSwapEngineNow();
+            if (canSwap != lastCanSwapEngine)
+            {
+                lastCanSwapEngine = canSwap;
+                RefreshEngineButton();
+            }
 
             if (Time.time >= nextStoreMassTime)
             {
@@ -535,6 +598,12 @@ namespace F16RealismMod
             initialized = false;
             enabled = false;
             StopAllCoroutines();
+
+            if (clearHudMsgTime > 0f && hudMessages != null)
+            {
+                clearHudMsgTime = 0f;
+                hudMessages.RemoveMessage(EngineHudMsgKey);
+            }
 
             if (flightAssist != null)
                 flightAssist.gLimit = origFlightAssistGLimit;

@@ -336,6 +336,27 @@ $c2 = [object[]]@(
 )
 Assert-True ([bool]$colCue.Invoke($null, $c2)) 'Off-HUD masked cue valid'
 Assert-True ([bool]$c2[10]) 'Off-HUD masked cue clamped to HUD edge'
+
+# 3. Block 70 split HUD right-margin block + off-boresight Option-2 micro-tag
+$fmtRight = $hsd.GetMethod('FormatHudRightBlockText', $staticFlags)
+$fmtMicro = $hsd.GetMethod('FormatOffBoresightMicroTag', $staticFlags)
+$isOffBore = $hsd.GetMethod('IsTargetOffHudBoresight', $staticFlags)
+$dmNm = [MeasurementManager+DistanceModes]::NautMiles
+$dmKm = [MeasurementManager+DistanceModes]::Meters
+
+Assert-True (([string]$fmtRight.Invoke($null, @('AESA', [single]38873, $dmNm))) -eq 'AESA 21NM') 'HUD right block rounds >=10 NM to integer (no 20.99nm bloat)'
+Assert-True (([string]$fmtRight.Invoke($null, @('IRST', [single]7778, $dmNm))) -eq 'IRST 4.2NM') 'HUD right block keeps 1 decimal under 10 NM'
+Assert-True (([string]$fmtRight.Invoke($null, @('L16', [single]15000, $dmKm))) -eq 'L16 15KM') 'HUD right block respects metric distance mode'
+
+Assert-True (([string]$fmtMicro.Invoke($null, @('AESA', [single]38873, $dmNm))) -eq 'A 21') 'Off-boresight micro-tag uses Option-2 compact format (A 21)'
+Assert-True (([string]$fmtMicro.Invoke($null, @('IRST', [single]7778, $dmNm))) -eq 'I 4.2') 'Off-boresight micro-tag uses 1 decimal under 10 NM (I 4.2)'
+Assert-True (([string]$fmtMicro.Invoke($null, @('L16', [single]59264, $dmNm))) -eq 'L 32') 'Off-boresight micro-tag formats Link-16 as L 32'
+Assert-True (([string]$fmtMicro.Invoke($null, @('DRWR', [single]33336, $dmNm))) -eq 'R 18') 'Off-boresight micro-tag formats DRWR as R 18'
+Assert-True (([string]$fmtMicro.Invoke($null, @('TGP', [single]12964, $dmNm))) -eq 'T 7.0') 'Off-boresight micro-tag formats TGP as T 7.0'
+
+Assert-True (-not [bool]$isOffBore.Invoke($null, @([UnityEngine.Vector3]::forward, [UnityEngine.Vector3]::forward, $false, [single]11.5))) 'On-boresight target inside HUD glass hides diamond micro-tag'
+Assert-True ([bool]$isOffBore.Invoke($null, @([UnityEngine.Vector3]::new(0.5, 0, 0.866).normalized, [UnityEngine.Vector3]::forward, $false, [single]11.5))) '30 deg off-boresight target in JHMCS shows compact micro-tag'
+Assert-True (-not [bool]$isOffBore.Invoke($null, @([UnityEngine.Vector3]::new(0.5, 0, 0.866).normalized, [UnityEngine.Vector3]::forward, $true, [single]11.5))) 'HMCS OFF (masked) keeps HUD diamond clean even when clamped'
 Assert-Near ([UnityEngine.Vector3]::Angle([UnityEngine.Vector3]::forward, $c2[9])) 10.0 0.1 'Clamped angle equals maxMaskedAngle'
 
 # 3. Target 45 deg right while HMCS ON (unmasked) -> full 360 off-boresight, NOT clamped!
@@ -427,7 +448,38 @@ Assert-True (-not [bool]$ljdamEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 
 Assert-True ([bool]$aargmMmw.Invoke($null, @([single]9000, [single]12, [single]2.0, $true))) 'AARGM activates MMW when SAM shuts down'
 Assert-True (-not [bool]$aargmMmw.Invoke($null, @([single]9000, [single]12, [single]0.3, $true))) 'AARGM stays passive ARM while SAM still emitting'
 Assert-True (-not [bool]$aargmMmw.Invoke($null, @([single]9000, [single]12, [single]2.0, $false))) 'AARGM requires LOS for MMW'
-Write-Output 'F16 airframe, CFT, RCS & dual-mode weapon guidance passed.'
+
+$canSwapEng = $af.GetMethod('CanSwapEngineVariant', $staticFlags)
+Assert-True ([bool]$canSwapEng.Invoke($null, @($true, [single]0.0))) 'Engine swap allowed when parked on ground'
+Assert-True (-not [bool]$canSwapEng.Invoke($null, @($true, [single]15.0))) 'Engine swap blocked during taxi/takeoff roll'
+Assert-True (-not [bool]$canSwapEng.Invoke($null, @($false, [single]0.0))) 'Engine swap blocked while airborne'
+
+$gbuModeEnum = $mod.GetType('F16RealismMod.Gbu53GuidanceMode', $true)
+$nextMode = $wg.GetMethod('NextStormBreakerMode', $staticFlags)
+$modeLbl = $wg.GetMethod('GetStormBreakerModeLabel', $staticFlags)
+$smsTag = $wg.GetMethod('GetStormBreakerSmsTag', $staticFlags)
+$surfRole = $wg.GetMethod('IsStormBreakerSurfaceRole', $staticFlags)
+$sbEnv = $wg.GetMethod('IsStormBreakerMmwTargetInEnvelope', $staticFlags)
+
+$mMmw = [Enum]::Parse($gbuModeEnum, 'Mmw')
+$mGps = [Enum]::Parse($gbuModeEnum, 'Gps')
+$mLaser = [Enum]::Parse($gbuModeEnum, 'Laser')
+$mDumb = [Enum]::Parse($gbuModeEnum, 'Dumb')
+Assert-True ($nextMode.Invoke($null, @($mMmw)) -eq $mGps) 'StormBreaker cycles MMW -> GPS'
+Assert-True ($nextMode.Invoke($null, @($mGps)) -eq $mLaser) 'StormBreaker cycles GPS -> LASER'
+Assert-True ($nextMode.Invoke($null, @($mLaser)) -eq $mDumb) 'StormBreaker cycles LASER -> DUMB'
+Assert-True ($nextMode.Invoke($null, @($mDumb)) -eq $mMmw) 'StormBreaker cycles DUMB -> MMW'
+Assert-True ($modeLbl.Invoke($null, @($mMmw)) -eq 'MMW' -and $modeLbl.Invoke($null, @($mGps)) -eq 'GPS' -and $modeLbl.Invoke($null, @($mLaser)) -eq 'LASER' -and $modeLbl.Invoke($null, @($mDumb)) -eq 'DUMB') 'StormBreaker EQUIP mode labels'
+Assert-True ($smsTag.Invoke($null, @($mMmw)) -eq 'MMW' -and $smsTag.Invoke($null, @($mGps)) -eq 'GPS' -and $smsTag.Invoke($null, @($mLaser)) -eq 'LASR' -and $smsTag.Invoke($null, @($mDumb)) -eq 'DUMB') 'StormBreaker Mini-SMS mode tags'
+
+Assert-True ([bool]$surfRole.Invoke($null, @([Actor+Roles]::GroundArmor))) 'StormBreaker MMW engages GroundArmor'
+Assert-True ([bool]$surfRole.Invoke($null, @([Actor+Roles]::Ship))) 'StormBreaker MMW engages Ship'
+Assert-True (-not [bool]$surfRole.Invoke($null, @([Actor+Roles]::Air))) 'StormBreaker MMW ignores Air actors'
+Assert-True ([bool]$sbEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4000, 0), [UnityEngine.Vector3]::new(0, -0.5, 0.866).normalized, [UnityEngine.Vector3]::new(200, 0, 6000), [UnityEngine.Vector3]::new(0, 0, 5800), [single]14000, [single]42, [single]1500, $true))) 'StormBreaker MMW accepts vehicle inside seeker cone & 1.5 km basket'
+Assert-True (-not [bool]$sbEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4000, 0), [UnityEngine.Vector3]::new(0, -0.5, 0.866).normalized, [UnityEngine.Vector3]::new(3000, 0, 6000), [UnityEngine.Vector3]::new(0, 0, 5800), [single]14000, [single]42, [single]1500, $true))) 'StormBreaker MMW rejects vehicle outside 1.5 km basket'
+Assert-True ([bool]$sbEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4000, 0), [UnityEngine.Vector3]::new(0, -0.5, 0.866).normalized, [UnityEngine.Vector3]::new(3000, 0, 6000), [UnityEngine.Vector3]::new(0, 0, 5800), [single]14000, [single]42, [single]1500, $false))) 'StormBreaker MMW tracks explicitly designated moving actor beyond initial basket'
+
+Write-Output 'F16 airframe, CFT, RCS & multi-mode weapon guidance passed.'
 
 # =========================================================================
 # 8. Block 70/72 CPD Mini-SMS formatting and wing-planform symmetry
@@ -471,4 +523,63 @@ for ($i = 0; $i -lt 4; $i++) {
     Assert-Near ($wingXs[$i] + $wingXs[7 - $i]) 0.0 0.001 "Symmetric wing station X pair $i"
 }
 Write-Output 'F16 Block 70 CPD Mini-SMS formatting passed.'
+
+# =========================================================================
+# 9. Legion Pod Count & Harmony Mono-Safety Audit
+#    VTOL VR Mod Loader's Mono runtime throws PlatformNotSupportedException
+#    (Reflection.Emit) if any HarmonyPatch uses a Transpiler or out/ref __state,
+#    aborting Harmony.PatchAll() mid-assembly.
+# =========================================================================
+$legionType = $mod.GetType('F16RealismMod.F16LegionPodEquip', $true)
+$legionObj = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($legionType)
+Assert-True ($legionObj.GetCount() -eq 1) "F16LegionPodEquip.GetCount() must be 1 for stock SMS 'x1' (got $($legionObj.GetCount()))"
+Assert-True ($legionObj.GetMaxCount() -eq 1) "F16LegionPodEquip.GetMaxCount() must be 1 (got $($legionObj.GetMaxCount()))"
+
+$searchDirs = @(
+    $Managed,
+    (Join-Path (Split-Path $Managed -Parent) 'Loader'),
+    'C:\Program Files (x86)\Steam\steamapps\common\VTOL VR Mod Loader\Managed'
+) | Where-Object { Test-Path $_ }
+[AppDomain]::CurrentDomain.add_AssemblyResolve({
+    param($s, $e)
+    $dllName = ($e.Name -split ',')[0] + '.dll'
+    foreach ($d in $searchDirs) {
+        $cand = Join-Path $d $dllName
+        if (Test-Path $cand) { return [Reflection.Assembly]::LoadFrom($cand) }
+    }
+    return $null
+})
+
+$patchFlags = [Reflection.BindingFlags]'Public,NonPublic,Static,DeclaredOnly'
+$patchNames = 'Prefix', 'Postfix', 'Finalizer', 'Transpiler'
+try { $allModTypes = $mod.GetTypes() }
+catch [Reflection.ReflectionTypeLoadException] { $allModTypes = $_.Exception.Types | Where-Object { $_ } }
+
+$patchCount = 0
+$checkedAradDeselect = $false
+$checkedViperShield = $false
+foreach ($t in $allModTypes) {
+    if ($t.Name -notlike '*Patch*') { continue }
+    $hasHarmonyMethod = $false
+    foreach ($pm in $t.GetMethods($patchFlags)) {
+        if ($patchNames -notcontains $pm.Name) { continue }
+        $hasHarmonyMethod = $true
+        Assert-True ($pm.Name -ne 'Transpiler') "Forbidden Harmony Transpiler on $($t.Name).$($pm.Name)"
+        try { $params = $pm.GetParameters() } catch [IO.FileNotFoundException] { continue }
+        foreach ($p in $params) {
+            Assert-True (-not $p.IsOut) "Forbidden out parameter '$($p.Name)' on $($t.Name).$($pm.Name) (breaks VTOL VR Mono)"
+            Assert-True ($p.Name -ne '__state') "Forbidden __state parameter on $($t.Name).$($pm.Name) (breaks VTOL VR Mono)"
+            Assert-True ($p.Name -ne '__args') "Forbidden __args parameter on $($t.Name).$($pm.Name) (breaks VTOL VR Mono)"
+        }
+    }
+    if ($hasHarmonyMethod) {
+        $patchCount++
+        if ($t.Name -eq 'MFDAntiRadarAttackDisplay_DeselectTarget_ViperHsd_Patch') { $checkedAradDeselect = $true }
+        if ($t.Name -eq 'PlayerVehicleSetup_SetupForFlight_ViperShield_Patch') { $checkedViperShield = $true }
+    }
+}
+Assert-True ($patchCount -ge 38) "Expected >=38 HarmonyPatch classes audited (got $patchCount)"
+Assert-True $checkedAradDeselect 'Did not inspect MFDAntiRadarAttackDisplay_DeselectTarget_ViperHsd_Patch'
+Assert-True $checkedViperShield 'Did not inspect PlayerVehicleSetup_SetupForFlight_ViperShield_Patch'
+Write-Output "F16 LegionPod x1 & Harmony Mono-safety audit passed ($patchCount patch classes: 0 Transpilers, 0 out/__state/__args)."
 Write-Output 'ALL F-16C/D Block 70/72 regression checks PASSED.'

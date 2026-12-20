@@ -742,7 +742,7 @@ namespace F16RealismMod
                 return;
             }
 
-            if (maxCnt <= 0)
+            if (eq is F16LegionPodEquip || maxCnt <= 0)
             {
                 slot.CountText.text = "POD";
                 slot.CodeText.color = TextCyan;
@@ -849,6 +849,21 @@ namespace F16RealismMod
                     case HeatSeeker.SeekerModes.HardLock: return "LOCK";
                     default: return "BORE";
                 }
+            }
+
+            HPEquipLaserBombRack laserBomb = eq as HPEquipLaserBombRack;
+            if (laserBomb != null)
+            {
+                if (F16WeaponGuidancePatch.IsStormBreakerRack(laserBomb))
+                    return F16WeaponGuidanceLogic.GetStormBreakerSmsTag(F16WeaponGuidancePatch.GetStormBreakerMode(laserBomb));
+                return laserBomb.IsDumbMode() ? "DUMB" : "LASR";
+            }
+
+            HPEquipGPSBombRack gpsBomb = eq as HPEquipGPSBombRack;
+            if (gpsBomb != null)
+            {
+                if (gpsBomb.targetMode == HPEquipGPSBombRack.TargetModes.AUTO) return "AUTO";
+                return gpsBomb.IsDumbMode() ? "DUMB" : "GPS";
             }
 
             HPEquipBombRack bomb = eq as HPEquipBombRack;

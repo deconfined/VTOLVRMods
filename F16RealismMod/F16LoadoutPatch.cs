@@ -17,8 +17,9 @@ namespace F16RealismMod
     {
         public float podMass = 0.25f;
 
-        public override int GetCount() { return 0; }
-        public override int GetMaxCount() { return 0; }
+        // Matches stock VTOL VR pods (HPEquipOpticalTargeter / HPEquipJammer) so stock SMS shows "x1" instead of "x0".
+        public override int GetCount() { return 1; }
+        public override int GetMaxCount() { return 1; }
         public override float GetEstimatedMass() { return podMass; }
         public float GetMass() { return podMass; }
     }
@@ -310,7 +311,7 @@ namespace F16RealismMod
             {
                 added += CloneSimpleStore(f16, extInfo, resBase, gbu53Src, "f16_ext_gbu53x4",
                     "3,4,8,9", "GBU-53/B StormBreaker x4", "GBU-53",
-                    "External BRU-61 rack carrying four all-weather tri-mode GBU-53/B Small Diameter Bombs (GPS/EO/MMW).",
+                    "External BRU-61 rack carrying four all-weather tri-mode GBU-53/B Small Diameter Bombs (MMW/GPS/Laser/Dumb).",
                     alignTopFlush: true);
             }
 

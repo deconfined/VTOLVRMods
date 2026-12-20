@@ -1,0 +1,172 @@
+[h1]F-16C/D Block 70/72 Pilot's Quick-Start Guide[/h1]
+This guide walks through every avionics display, sensor, weapon mode, and cockpit control added by [b]F-16C/D Block 70/72 Realism & Avionics[/b]. All features are injected cleanly at runtime with zero modifications to base aircraft assets.
+
+[hr][/hr]
+
+[h2]1. Cockpit Control Cheat Sheet[/h2]
+[list]
+[*][b]MFDHome -> T2 (TSD):[/b] Fused Block 70 HSD/TSD (common tactical picture)
+[*][b]MFDHome -> T3 (EW):[/b] AN/ALQ-254(V)1 Viper Shield Internal EW Suite
+[*][b]Tall_MFD Lower Bezel (ADI):[/b] Toggle lower 6x2" CPD strip between Live Mini-SMS and stock ADI/HSI
+[*][b]RADAR -> L1 (AIR / GND):[/b] Toggle AN/APG-83 Air-to-Air vs. GPU Ground SAR (with A/A interleave)
+[*][b]RADAR -> T3 (LPI+):[/b] Toggle Low Probability of Intercept radar mode
+[*][b]RADAR (GND) -> B3 / B4:[/b] GPS-S (send target/cursor to GPS) | TGP (slew Sniper XR to target/cursor)
+[*][b]OPTION -> L5 (GCAS):[/b] Cycle Auto-GCAS / Auto-ACAS mode (NORM / LOW / OFF)
+[*][b]OPTION -> R5 (B70 / B72):[/b] Swap F110-GE-129 vs. F100-PW-229 engine (parked on ramp/deck only)
+[*][b]Rearming Bay -> E12:[/b] Mount/remove 450-gal Dorsal Conformal Fuel Tanks (CFTs)
+[*][b]Rearming Bay -> HP 5 / 6:[/b] Mount AN/ASG-34 Legion Pod IRST21 (left chin or centerline)
+[/list]
+
+[hr][/hr]
+
+[h2]2. Center Pedestal Display (CPD): Fused TSD & Live Mini-SMS[/h2]
+The F-16's center vertical pedestal display ([b]Tall_MFD[/b]) works like the real Block 70/72 6x8" CPD: the upper 6x6" hosts your selected MFD page (recommended: [b]TSD[/b]), while the lower 6x2" strip displays a live [b]Mini-SMS[/b] stores diagram.
+
+[b]Opening & Using the Fused TSD (MFDHome -> T2):[/b]
+[list]
+[*][b]Make TSD SOI[/b] (press [b]SOI[/b] on T5 or use your SOI switch), then slew the white diamond cursor with the thumbstick and [b]click thumbstick[/b] to select any contact.
+[*][b]Multi-Sensor Fusion:[/b] Correlates APG-83 A/A tracks, GND SAR/GMTI contacts, Viper Shield Digital RWR emitters, Sniper XR TGP locks, Legion Pod IRST21 passive tracks, GPS waypoints, and Link-16 datalink contacts onto one picture.
+[*][b]Strict Source Priority:[/b] [b]AESA > TGP > IRST > L16 > DRWR > RWR[/b]. If both your AESA radar and Legion Pod IRST21 track the same bandit, it displays as [b]AESA[/b] (higher-fidelity 3D range/Doppler) and automatically hands off to [b]IRST[/b] if radar drops or you go EMCON.
+[*][b]Clean Block 70 HUD & JHMCS Cueing:[/b] Selecting a target on the TSD projects a clean collimated targeting diamond on the HUD with zero floating text clutter inside the HUD glass — source and range (e.g. [b]AESA 21NM[/b] or [b]IRST 4.2NM[/b]) appear in the fixed right-margin HUD block directly below the altitude box. When looking off-boresight in JHMCS outside the HUD glass, a compact micro-tag ([b]A 21[/b], [b]I 4.2[/b], [b]L 32[/b]) appears tucked neatly beneath the diamond.
+[/list]
+
+[b]TSD Button Layout:[/b]
+[list]
+[*][b]L1 — DEP / CNTR:[/b] Switch between Depressed forward-looking view (±60° AESA arc) and Centered 360° compass view.
+[*][b]L2 — SAR* / SAR-:[/b] Toggle GND SAR/GMTI surface contact overlay on the TSD.
+[*][b]L3 — IRST* / IRST / NO IR:[/b] Toggle mounted Legion Pod IRST21 active/standby (header shows [b]IR+[/b] or [b]IR-[/b]).
+[*][b]L4 — LOCK:[/b] Commands a true APG-83 STT lock onto the selected airborne contact (syncs directly onto the RADAR MFD) or unlocks if already locked.
+[*][b]L5 — JAM:[/b] Immediately tasks Viper Shield EW to jam the selected threat emitter.
+[*][b]R2 / R3 — R+ / R-:[/b] Increase / decrease scope range.
+[*][b]R4 — DESIG:[/b] Designate selected track / cue weapons.
+[*][b]R5 — CLR:[/b] Clear current TSD selection (also clears paired ARAD emitter selection).
+[*][b]B1 — TGP:[/b] Slew Sniper XR targeting pod directly onto the selected TSD track.
+[*][b]B2 — GPS-S:[/b] Send selected TSD track coordinates directly to your active GPS target group.
+[*][b]B3 — ALL / AIR / GND / THR:[/b] Filter displayed tracks.
+[*][b]B4 — DECL:[/b] Declutter extra labels/overlays.
+[/list]
+
+[b]Lower 6x2" Live Mini-SMS Strip:[/b]
+[list]
+[*]Shows your live F-16 stores planform: wingtip rails ([b]Sta 1 & 9[/b]) outboard beside the wingtips, 6 underwing pylons, chin pods ([b]5L[/b] HTS/IRST, [b]5R[/b] TGP), and centerline station ([b]CL[/b]).
+[*]White box highlights the active firing station; green box marks paired stations of the same selected weapon; center badge displays [b]RDY[/b] (green, Master Arm ON) or [b]SAFE[/b] (amber).
+[*]Bottom bar shows remaining [b]GUN[/b] rounds, selected weapon name + total count + active guidance mode ([b]MMW[/b], [b]GPS[/b], [b]LASR[/b], [b]TWS[/b], [b]SLAV[/b], etc.), and [b]CFT[/b] + live FLCS stores category ([b]CAT I[/b] / [b]CAT III[/b]).
+[*][b]Backup Instruments:[/b] Press the lower-left bezel button labeled [b]ADI[/b] anytime to swap the lower strip back to the stock digital ADI/HSI.
+[/list]
+
+[hr][/hr]
+
+[h2]3. AN/APG-83 SABR AESA Radar (RADAR MFD)[/h2]
+Keeps VTOL VR's familiar stock RADAR MFD layout and workflow intact, adding only four buttons:
+[list]
+[*][b]AESA Envelope:[/b] 105 km search / 85 km lock, 260°/s agile scan speed, frequency-hopping ECCM, and upgraded chaff rejection.
+[*][b]LPI Mode (T3 LPI+):[/b] Low Probability of Intercept waveform cuts enemy RWR detection/warning distance while keeping your radar tracking normally.
+[*][b]Native GPU Ground SAR (L1 AIR / GND):[/b] Switches between Air-to-Air and live 120° PPI Ground SAR mapping with 7x Spotlight zoom.
+[*][b]Simultaneous A/A + A/G Interleaving:[/b] While scanning the ground in [b]GND SAR[/b], the APG-83 keeps interleaving airborne scans in the background and feeding air threats straight into your TSD and Link-16.
+[*][b]Direct SAR Handoff (GND -> B3 GPS-S & B4 TGP):[/b] Sends coordinates or slews the Sniper XR pod to your locked SAR target, cursor-hovered blip, or even an empty terrain/runway point under your SAR cursor via terrain raycast.
+[*][b]AIM-120 Safety Gate:[/b] Prevents AIM-120C/D from mistakenly accepting GND SAR surface locks as valid air targets, while preserving airborne TSD datalink launches.
+[/list]
+
+[hr][/hr]
+
+[h2]4. AN/ALQ-254(V)1 Viper Shield Internal EW (MFDHome -> T3)[/h2]
+Built directly into the Block 70/72 airframe — [b]no external jamming pod required[/b], leaving your centerline hardpoint ([b]HP 6[/b]) free for a 300-gal tank or Legion Pod.
+[list]
+[*][b]Always Armed on Spawn:[/b] Starts in [b]DRFM[/b] mode with [b]XMIT*[/b] enabled. It automatically engages hostile locking radars and high-priority threats within 45 km across all bands (L/M/H) with dual independent transmitters ([b]TX1[/b] and [b]TX2[/b]).
+[*][b]Zero AESA Blanking:[/b] Unlike legacy pods, Viper Shield synchronizes with the APG-83 so you can jam hostile SAMs or fighters without dropping your own radar tracks or STT locks.
+[*][b]Digital RWR Precision:[/b] Improves RWR bearing accuracy to [b]0.12°[/b] baseline, or [b]0.08°[/b] when carrying the HTS pod on HP 5.
+[*][b]How to Know It's Jamming:[/b]
+  [list]
+  [*]Physical left-dash [b]ECM XMIT[/b] green lamp lights up.
+  [*]Collimated HUD shows [b]EW XMIT <SYM>[/b] (e.g. [b]EW XMIT 4S[/b], or [b]EW XMIT 4S+[/b] when both TX1 & TX2 are transmitting) right below your ammo readout.
+  [*]TSD top header changes from [b]EW:RDY[/b] to [b]EW:XMIT[/b].
+  [*]Open [b]MFDHome -> T3 (EW)[/b] to see live TX1/TX2 target assignments and ranked DRWR threats.
+  [/list]
+[*][b]EW Page Controls:[/b] [b]L1[/b] cycles mode (DRFM / A-SAM / A-AIR / MAN / STBY) | [b]L2[/b] Master XMIT* consent | [b]L3 / L4[/b] preferred TX1/TX2 waveform (DRFM vs NOISE) | [b]R1[/b] Jam TSD track | [b]R2[/b] Stop all jamming.
+[/list]
+
+[hr][/hr]
+
+[h2]5. AN/ASG-34 Legion Pod IRST21 (Passive Air-to-Air Tracking)[/h2]
+[list]
+[*][b]How to Equip:[/b] Mount [b]Legion Pod IRST21[/b] on [b]HP 5[/b] (left chin) or [b]HP 6[/b] (centerline) in the rearming bay.
+[*][b]How to Control:[/b] Open [b]TSD[/b] and press [b]L3 (IRST*)[/b] to toggle between active scanning ([b]IR+[/b] in TSD header) and standby ([b]IR-[/b]).
+[*][b]How It Works:[/b] Completely passive thermal air-to-air detection — [b]zero radar emissions, zero enemy RWR warning[/b]. Detection range scales realistically with target engine heat/afterburner, aspect (tail-on reaches farthest), Mach skin heating, altitude, and terrain line-of-sight.
+[*][b]Display & Targeting:[/b] IRST-only contacts appear on the TSD as magenta chevrons tagged [b]I[/b]. Because IRST feeds directly into your fused TSD/datalink, you can fly full EMCON (radar silent), designate a bandit on TSD via IRST, and guide datalink-capable [b]AIM-120D[/b] shots or cue [b]AIM-9X / IRIS-T[/b] without ever spiking the target's RWR.
+[/list]
+
+[hr][/hr]
+
+[h2]6. Unified ARAD <-> TSD SEAD Targeting[/h2]
+You no longer have to fight between the [b]ARAD[/b] and [b]TSD[/b] MFDs when running SEAD with [b]AGM-88 HARM[/b] or [b]AGM-88E AARGM[/b]:
+[list]
+[*]Selecting a radar emitter on [b]ARAD[/b] immediately promotes that emitter on the [b]TSD[/b], moves your collimated HUD/JHMCS diamond onto it, and aims your HARM/AARGM at it.
+[*]Selecting an emitting SAM/radar on [b]TSD[/b] mirrors the lock box onto [b]ARAD[/b] automatically.
+[*]Inspecting a non-emitting target (like a tank or fighter) on [b]TSD[/b] leaves your active [b]ARAD[/b] emitter lock untouched.
+[*]Deselecting on ARAD or pressing [b]CLR[/b] on TSD clears the paired emitter selection on both screens.
+[/list]
+
+[hr][/hr]
+
+[h2]7. Rearming Bay: New Stores & Dorsal E12 CFTs[/h2]
+[b]Dorsal Conformal Fuel Tanks (Mountpoint E12):[/b]
+[list]
+[*]Select hardpoint [b]E12[/b] in the rearming bay to mount/remove [b]450-gal Conformal Fuel Tanks[/b].
+[*]Adds [b]+1,703 L[/b] internal-style fuel (5,593 L total), [b]+270 kg[/b] dry structure mass, and subtle aerodynamic drag — dynamically adjusting aircraft weight and thrust-to-weight ratio right in the bay without consuming any weapon pylons. [i](Note: no dorsal 3D mesh is added under the zero-asset policy.)[/i]
+[/list]
+
+[b]GBU-53/B StormBreaker SDB II x4 (HP 3, 4, 8, 9) — Tri-Mode Guidance:[/b]
+Select GBU-53/B and cycle [b]EQUIP -> TARGET MODE[/b] (synced across all mounted GBU-53 racks, shown live on Mini-SMS):
+[list]
+[*][b]MMW (default):[/b] Active Ka-band millimeter-wave seeker + Link-16 midcourse updates + automatic laser override. Targets in priority order: (1) TSD-selected ground/ship target, (2) Sniper XR TGP lock, or (3) active GPS waypoint as a 1.5 km search basket. Inside 14 km with line-of-sight, the active MMW seeker autonomously acquires and tracks moving or stationary hostile vehicles and ships through clouds/weather — even if they emit nothing. If you lase a target, the bomb automatically follows the laser spot.
+[*][b]GPS:[/b] Pure GPS/INS glide onto your active GPS waypoint with full HUD deploy-ring plotting (zero terminal MMW diversion).
+[*][b]LASER (LASR):[/b] Semi-active laser homing onto ownship Sniper XR or buddy-lased targets (LOAL supported).
+[*][b]DUMB:[/b] Unguided CCIP/CCRP ballistic release.
+[/list]
+
+[b]Other Added & Upgraded Stores:[/b]
+[list]
+[*][b]GBU-54 LJDAM x1 & x2 (HP 3, 4, 8, 9):[/b] 500 lb Laser JDAM — flies on GPS/INS, then switches seamlessly onto live ownship or buddy laser spots in terminal flight to hit moving vehicles.
+[*][b]AGM-88E AARGM (HP 3, 4, 8, 9):[/b] Upgraded anti-radiation missile with digital INS memory and active MMW terminal homing — keeps killing SAM sites even if the radar shuts off mid-flight.
+[*][b]AIM-120D (HP 1, 2, 3, 9, 10, 11):[/b] Extended-range AMRAAM with two-way Link-16 datalink support (supports TSD/IRST/AWACS midcourse guidance) and native v1.13 DLZ.
+[*][b]IRIS-T (HP 1, 2, 3, 9, 10, 11) & AIM-9X Block II:[/b] High off-boresight JHMCS head-tracking and upgraded IIR flare rejection.
+[*][b]Dual CBU-97 SFW x2 (HP 3, 9) & Single GBU-38 x1 (HP 3, 4, 8, 9).[/b]
+[*][b]Sniper XR Targeting Pod (HP 7):[/b] Extended 65 km optical range with auto-slew from RADAR and TSD.
+[/list]
+
+[hr][/hr]
+
+[h2]8. Engines, DFLCC CAT I/III & Auto-GCAS/ACAS (OPTION MFD)[/h2]
+[list]
+[*][b]Block 70 vs. Block 72 Engine (OPTION -> R5):[/b] Swap between [b]B70 GE[/b] (F110-GE-129, higher peak thrust / Mach 2.05 envelope) and [b]B72 PW[/b] (F100-PW-229 EEP, faster DEEC spool response). [b]Locked once rolling or airborne[/b] (GE LCK / PW LCK) — select your engine while parked on the ramp or carrier deck.
+[*][b]DFLCC CAT I / CAT III Stores G-Limiter:[/b] Automatically switches between [b]CAT I[/b] (< 2.2 t external stores, full [b]9.0G[/b] envelope) and [b]CAT III[/b] (heavy air-to-ground/tank loads, scaled down toward ~6.2G to prevent over-G/departure). Watch Mini-SMS flip from [b]CAT III[/b] back to [b]CAT I[/b] automatically as you expend ordnance or drop tanks.
+[*][b]Auto-GCAS / Auto-ACAS (OPTION -> L5):[/b] Cycles [b]NORM / LOW / OFF[/b]. Predicts terrain impact (and 3D mid-air CPA collisions against nearby aircraft), displays converging HUD break-X chevrons, automatically rolls wings-level and pulls a 5G recovery if you don't react, and smoothly hands stick control back once clear. Also includes automatic Block 70 deep-stall recovery.
+[/list]
+
+[hr][/hr]
+
+[h2]9. Three Quick Combat Workflows[/h2]
+
+[b]A. Stealth EMCON BVR Shot (Zero RWR Warning Until Pitbull):[/b]
+[olist]
+[*]Equip [b]Legion Pod IRST21[/b] on HP 5 or HP 6 and [b]AIM-120D[/b].
+[*]Switch your APG-83 radar OFF (silent) or to [b]LPI+[/b], open [b]TSD[/b], and verify [b]L3 (IRST*)[/b] / [b]IR+[/b].
+[*]Wait for magenta [b]I[/b] contacts to populate on TSD, slew the SOI cursor onto a bandit, and press thumbstick to select it (clean diamond appears on HUD with [b]IRST[/b] range in the right-margin HUD block).
+[*]Select [b]AIM-120D[/b] and fire on datalink guidance — the target gets zero STT spike until the missile's own seeker goes active.
+[/olist]
+
+[b]B. All-Weather Moving Convoy Strike (GND SAR + StormBreaker MMW):[/b]
+[olist]
+[*]Equip [b]GBU-53/B StormBreaker x4[/b] (default [b]MMW[/b] mode) and optional [b]Sniper XR[/b].
+[*]Press [b]RADAR -> L1 (GND)[/b] to map the target area in GPU SAR (APG-83 still watches for enemy fighters in the background and pushes them to your TSD).
+[*]Hover or lock a convoy on SAR and press [b]B3 (GPS-S)[/b] (or select the GMTI track directly on [b]TSD[/b]).
+[*]Pickle StormBreakers in range — glide wings deploy and the active MMW seeker autonomously tracks and kills moving vehicles through clouds.
+[/olist]
+
+[b]C. Modern DEAD / SEAD (Viper Shield + ARAD/TSD + AARGM):[/b]
+[olist]
+[*]Equip [b]AGM-88E AARGM[/b] (and optionally [b]HTS[/b] on HP 5 for 0.08° DRWR precision). Leave centerline free for a 300-gal tank — [b]Viper Shield[/b] is built in.
+[*]Keep [b]TSD[/b] on the center display and [b]ARAD[/b] on a side MFD.
+[*]Tap the SAM emitter on [b]ARAD[/b] (or select it on [b]TSD[/b]) — both displays sync and your HUD diamond snaps straight to the SAM site.
+[*]Watch the green [b]ECM XMIT[/b] dash lamp and HUD [b]EW XMIT[/b] cue confirm Viper Shield is automatically jamming the SAM while you fire AARGM; if the SAM shuts down its radar to dodge, AARGM's INS + active MMW seeker finishes the kill anyway.
+[/olist]
