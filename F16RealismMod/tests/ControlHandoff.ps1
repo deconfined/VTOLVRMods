@@ -247,6 +247,11 @@ $sAirInAirMode = [single]$score.Invoke($null, @($modeAir, $true, $true, $false, 
 $sSamInAirMode = [single]$score.Invoke($null, @($modeAir, $true, $false, $true, [single]0.8, [single]25000))
 Assert-True ($sAirInAirMode -gt $sSamInAirMode) 'AutoAir prioritizes Air over SAM'
 Assert-True ([single]$score.Invoke($null, @($modeStby, $true, $true, $false, [single]1.0, [single]5000)) -lt 0) 'Standby scores negative'
+$fmtHudEw = $ew.GetMethod('FormatHudIndicator', $staticFlags)
+Assert-True ($null -eq $fmtHudEw.Invoke($null, @($false, '4S', 0))) 'HUD EW hidden when not transmitting'
+Assert-True ($fmtHudEw.Invoke($null, @($true, '4S', 1)) -eq 'EW XMIT 4S') 'HUD EW shows primary jammed emitter'
+Assert-True ($fmtHudEw.Invoke($null, @($true, 'sa-11', 2)) -eq 'EW XMIT SA-11+') 'HUD EW appends + when both TX active'
+Assert-True ($fmtHudEw.Invoke($null, @($true, '', 1)) -eq 'EW XMIT') 'HUD EW falls back cleanly without symbol'
 Write-Output 'F16 Viper Shield EW logic passed.'
 
 # =========================================================================
@@ -345,6 +350,20 @@ Assert-True ([bool]$colCue.Invoke($null, $c3)) 'Unmasked JHMCS cue valid'
 Assert-True (-not [bool]$c3[10]) 'Unmasked JHMCS cue NOT clamped at 45 deg off-boresight'
 Assert-Near ([UnityEngine.Vector3]::Angle([UnityEngine.Vector3]::forward, $c3[9])) 45.0 0.1 'JHMCS cue points directly at 45 deg target'
 Assert-True ([bool]$c3[11]) 'Unmasked JHMCS cue stays steady visible (no blink)'
+
+# 4. Bidirectional ARAD <-> TSD unified target selection sync
+$aradToTsd = $hsd.GetMethod('ComputeAradToTsdAction', $staticFlags)
+$tsdToArad = $hsd.GetMethod('ComputeTsdToAradAction', $staticFlags)
+Assert-True ($aradToTsd.Invoke($null, @($true, $true, $false, $true)).ToString() -eq 'SelectTarget') 'ARAD select promotes emitter to TSD when tracked by TSC'
+Assert-True ($aradToTsd.Invoke($null, @($true, $true, $true, $true)).ToString() -eq 'None') 'ARAD select no-ops when TSD already matches'
+Assert-True ($aradToTsd.Invoke($null, @($true, $false, $false, $true)).ToString() -eq 'ClearTarget') 'ARAD select clears stale TSD selection if new emitter is not yet in TSC (prevents silent HARM override)'
+Assert-True ($aradToTsd.Invoke($null, @($false, $false, $true, $true)).ToString() -eq 'ClearTarget') 'ARAD deselect clears TSD when TSD matched that emitter'
+Assert-True ($aradToTsd.Invoke($null, @($false, $false, $false, $true)).ToString() -eq 'None') 'ARAD deselect leaves unrelated TSD track untouched'
+
+Assert-True ($tsdToArad.Invoke($null, @($true, $true, $false)).ToString() -eq 'SelectTarget') 'TSD select mirrors emitting radar onto ARAD'
+Assert-True ($tsdToArad.Invoke($null, @($true, $false, $false)).ToString() -eq 'None') 'TSD select of non-emitting target preserves existing ARAD lock'
+Assert-True ($tsdToArad.Invoke($null, @($false, $false, $true)).ToString() -eq 'ClearTarget') 'TSD clear drops ARAD when ARAD matched cleared emitter'
+Assert-True ($tsdToArad.Invoke($null, @($false, $false, $false)).ToString() -eq 'None') 'TSD clear leaves unrelated ARAD lock untouched'
 
 Write-Output 'F16 Block 70 HSD/TSD projection passed.'
 

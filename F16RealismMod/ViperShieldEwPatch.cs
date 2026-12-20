@@ -81,6 +81,21 @@ namespace F16RealismMod
                 return RadarJammer.TransmitModes.DRFM;
             return RadarJammer.TransmitModes.NOISE;
         }
+
+        internal static string FormatHudIndicator(bool isTransmitting, string primaryTargetSymbol, int activeTxCount)
+        {
+            if (!isTransmitting)
+                return null;
+
+            string sym = string.IsNullOrEmpty(primaryTargetSymbol) ? string.Empty : primaryTargetSymbol.Trim().ToUpperInvariant();
+            if (sym.Length > 6)
+                sym = sym.Substring(0, 6);
+
+            if (sym.Length == 0)
+                return "EW XMIT";
+
+            return activeTxCount > 1 ? "EW XMIT " + sym + "+" : "EW XMIT " + sym;
+        }
     }
 
     /// <summary>
@@ -174,6 +189,15 @@ namespace F16RealismMod
         private Text ewTx1Text;
         private Text ewThreatsText;
         private F16PageButton modeBtn, xmitBtn, tx0Btn, tx1Btn, jamSelBtn, stopAllBtn;
+
+        // Cockpit forward-dash ECM XMIT lamp & collimated HUD annunciator
+        private EmissiveTextureLight ecmXmitLight;
+        private MeshRenderer ecmXmitRenderer;
+        private MaterialPropertyBlock ecmMpb;
+        private bool lampDrivenByViper;
+        private GameObject hudEwRoot;
+        private Text hudEwText;
+        private string lastHudEwText;
 
         internal ViperShieldMode Mode => shieldMode;
         internal bool MasterXmitEnabled => masterXmitEnabled;
@@ -291,6 +315,10 @@ namespace F16RealismMod
 
             // 4. Build dedicated "EW" MFD page on MFDHome -> T3
             BuildEwMfdPage(localTf);
+
+            // 5. Wire physical left-dash ECM XMIT lamp & collimated HUD annunciator
+            BindCockpitEcmLamp(localTf);
+            BuildHudEwIndicator(localTf);
 
             initialized = true;
             nextEvalTime = Time.time + 0.5f;
@@ -439,6 +467,199 @@ namespace F16RealismMod
             {
                 nextUiRefreshTime = Time.time + 0.20f;
                 RefreshEwPageDisplay();
+            }
+        }
+
+        private void LateUpdate()
+        {
+            if (!initialized || shutdown || myActor == null || !myActor.alive)
+                return;
+
+            UpdateCockpitLampAndHud();
+        }
+
+        private void BindCockpitEcmLamp(Transform localTf)
+        {
+            if (localTf == null) return;
+            Transform lampTf = localTf.Find("DashCanvas/LeftFwdDash/ECMLight/ecmXMITLight");
+            if (lampTf == null)
+            {
+                foreach (Transform t in localTf.GetComponentsInChildren<Transform>(true))
+                {
+                    if (t != null && string.Equals(t.name, "ecmXMITLight", StringComparison.OrdinalIgnoreCase))
+                    {
+                        lampTf = t;
+                        break;
+                    }
+                }
+            }
+            if (lampTf == null) return;
+
+            ecmXmitLight = lampTf.GetComponent<EmissiveTextureLight>() ?? lampTf.GetComponentInChildren<EmissiveTextureLight>(true);
+            ecmXmitRenderer = lampTf.GetComponent<MeshRenderer>();
+            if (ecmXmitLight == null && ecmXmitRenderer != null)
+                ecmMpb = new MaterialPropertyBlock();
+        }
+
+        private void BuildHudEwIndicator(Transform localTf)
+        {
+            if (localTf == null) return;
+            try
+            {
+                Transform collHud = localTf.Find("HUDCanvas/GlassMask/GlassMask (1)/HudParent/CollimatedHud");
+                if (collHud == null)
+                {
+                    HUDVelVector hvv = localTf.GetComponentInChildren<HUDVelVector>(true);
+                    if (hvv != null) collHud = hvv.transform.parent;
+                }
+                if (collHud == null) return;
+
+                Material hudMat = null;
+                Color hudColor = new Color(0.15f, 1f, 0.25f, 0.95f);
+                Transform velVec = collHud.Find("VelocityVector");
+                if (velVec != null)
+                {
+                    Image vvImg = velVec.GetComponent<Image>();
+                    if (vvImg != null)
+                    {
+                        hudMat = vvImg.material;
+                        hudColor = vvImg.color;
+                    }
+                }
+
+                Font hudFont = null;
+                Transform cwTextTf = collHud.Find("CollisionWarning/Text");
+                if (cwTextTf != null)
+                {
+                    Text cwText = cwTextTf.GetComponent<Text>();
+                    if (cwText != null)
+                    {
+                        hudFont = cwText.font;
+                        if (hudMat == null) hudMat = cwText.material;
+                    }
+                }
+                if (hudFont == null)
+                {
+                    Text anyText = collHud.GetComponentInChildren<Text>(true);
+                    if (anyText != null) hudFont = anyText.font;
+                }
+
+                hudEwRoot = new GameObject("ViperShieldHudIndicator");
+                hudEwRoot.layer = collHud.gameObject.layer;
+                RectTransform rt = hudEwRoot.AddComponent<RectTransform>();
+                rt.SetParent(collHud, false);
+                // Upper-left HUD data column: directly below WeaponInfo/AmmoCount (-331, +181) and above AirSpeed/Box top (+107)
+                rt.anchoredPosition = new Vector2(-331f, 136f);
+                rt.localPosition = new Vector3(-331f, 136f, 0f);
+                rt.localRotation = Quaternion.identity;
+                rt.localScale = Vector3.one;
+                rt.sizeDelta = new Vector2(220f, 38f);
+
+                hudEwText = hudEwRoot.AddComponent<Text>();
+                hudEwText.font = hudFont;
+                hudEwText.material = hudMat;
+                hudEwText.color = hudColor;
+                hudEwText.fontSize = 24;
+                hudEwText.alignment = TextAnchor.MiddleLeft;
+                hudEwText.horizontalOverflow = HorizontalWrapMode.Overflow;
+                hudEwText.verticalOverflow = VerticalWrapMode.Overflow;
+                hudEwText.raycastTarget = false;
+                hudEwText.text = string.Empty;
+                hudEwRoot.SetActive(false);
+            }
+            catch (Exception ex)
+            {
+                Main.LogWarn("Error building Viper Shield HUD indicator: " + ex.Message);
+            }
+        }
+
+        private bool HasExternalJammerTransmitting()
+        {
+            if (ewCon == null || ewCon.allJammers == null) return false;
+            for (int i = 0; i < ewCon.allJammers.Count; i++)
+            {
+                RadarJammer rj = ewCon.allJammers[i];
+                if (rj == null || rj == internalJammer || rj.transmitters == null) continue;
+                for (int t = 0; t < rj.transmitters.Length; t++)
+                {
+                    if (rj.transmitters[t] != null && rj.transmitters[t].isTransmitting)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private void UpdateCockpitLampAndHud()
+        {
+            int activeCount = 0;
+            string primarySym = null;
+
+            if (internalJammer != null && internalJammer.transmitters != null)
+            {
+                for (int i = 0; i < internalJammer.transmitters.Length; i++)
+                {
+                    RadarJammer.JTransmitter tx = internalJammer.transmitters[i];
+                    if (tx == null || !tx.isTransmitting) continue;
+                    activeCount++;
+                    if (primarySym == null)
+                    {
+                        if (!string.IsNullOrEmpty(tx.aradTargetSymbol))
+                            primarySym = tx.aradTargetSymbol;
+                        else if (tx.aradTarget != null)
+                            primarySym = tx.aradTarget.actorName;
+                        else if (tx.tsdTarget != null && tx.tsdTarget.actor != null)
+                            primarySym = tx.tsdTarget.actor.actorName;
+                    }
+                }
+            }
+
+            bool viperXmit = activeCount > 0;
+
+            // 1. Physical left-dash ECM XMIT lamp (runs in LateUpdate so base ViperJammingSystem never extinguishes it)
+            if (viperXmit)
+            {
+                if (ecmXmitLight != null)
+                {
+                    ecmXmitLight.TurnOn();
+                }
+                else if (ecmXmitRenderer != null && ecmMpb != null)
+                {
+                    Color glow = new Color(0.20f, 1.0f, 0.35f, 1f) * 2.2f;
+                    ecmMpb.SetColor("_EmissionColor", glow);
+                    ecmMpb.SetColor("_Color", new Color(0.25f, 1.0f, 0.40f, 1f));
+                    ecmXmitRenderer.SetPropertyBlock(ecmMpb);
+                }
+                lampDrivenByViper = true;
+            }
+            else if (lampDrivenByViper)
+            {
+                if (!HasExternalJammerTransmitting())
+                {
+                    if (ecmXmitLight != null)
+                        ecmXmitLight.TurnOff();
+                    else if (ecmXmitRenderer != null)
+                        ecmXmitRenderer.SetPropertyBlock(null);
+                }
+                lampDrivenByViper = false;
+            }
+
+            // 2. Collimated HUD EW XMIT cue
+            if (hudEwRoot != null && hudEwText != null)
+            {
+                string label = ViperShieldLogic.FormatHudIndicator(viperXmit, primarySym, activeCount);
+                if (!string.IsNullOrEmpty(label))
+                {
+                    if (!string.Equals(lastHudEwText, label, StringComparison.Ordinal))
+                    {
+                        hudEwText.text = label;
+                        lastHudEwText = label;
+                    }
+                    if (!hudEwRoot.activeSelf) hudEwRoot.SetActive(true);
+                }
+                else if (hudEwRoot.activeSelf)
+                {
+                    hudEwRoot.SetActive(false);
+                }
             }
         }
 
@@ -719,6 +940,18 @@ namespace F16RealismMod
             stopAllBtn?.Restore();
             registeredEwPage?.Restore();
             registeredEwPage = null;
+
+            if (lampDrivenByViper && !HasExternalJammerTransmitting())
+            {
+                if (ecmXmitLight != null) ecmXmitLight.TurnOff();
+                else if (ecmXmitRenderer != null) ecmXmitRenderer.SetPropertyBlock(null);
+            }
+            lampDrivenByViper = false;
+
+            if (hudEwRoot != null) Destroy(hudEwRoot);
+            hudEwRoot = null;
+            hudEwText = null;
+            lastHudEwText = null;
 
             if (jammerGo != null) Destroy(jammerGo);
             jammerGo = null;

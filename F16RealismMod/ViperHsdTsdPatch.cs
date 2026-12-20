@@ -16,6 +16,13 @@ namespace F16RealismMod
         GroundAndSam = 2
     }
 
+    internal enum AradTsdSyncAction
+    {
+        None = 0,
+        SelectTarget = 1,
+        ClearTarget = 2
+    }
+
     /// <summary>
     /// Pure-managed projection, range scaling, and track-filtering math for the Block 70/72
     /// Horizontal Situation / Tactical Situation Display (HSD/TSD) across square MFDs and the
@@ -164,6 +171,57 @@ namespace F16RealismMod
             cuePos = headPos + dir * depth;
             return true;
         }
+
+        /// <summary>
+        /// Pure decision logic for ARAD -> TSD selection synchronization:
+        /// - Selecting an emitter on ARAD promotes it to the unified TSD selection whenever TSC tracks it
+        ///   (direct or parent actor), or clears a stale conflicting TSD emitter so HPEquipARML never
+        ///   silently overrides the pilot's ARAD pick.
+        /// - Deselecting on ARAD clears TSD only when TSD still points at that same emitter.
+        /// </summary>
+        internal static AradTsdSyncAction ComputeAradToTsdAction(
+            bool isAradSelect,
+            bool aradActorExistsInTsc,
+            bool tsdMatchesAradActor,
+            bool tsdHasAnySelection)
+        {
+            if (isAradSelect)
+            {
+                if (tsdMatchesAradActor) return AradTsdSyncAction.None;
+                if (aradActorExistsInTsc) return AradTsdSyncAction.SelectTarget;
+                return tsdHasAnySelection ? AradTsdSyncAction.ClearTarget : AradTsdSyncAction.None;
+            }
+            return tsdMatchesAradActor ? AradTsdSyncAction.ClearTarget : AradTsdSyncAction.None;
+        }
+
+        /// <summary>
+        /// Pure decision logic for TSD -> ARAD selection synchronization:
+        /// - Selecting an emitting radar on TSD mirrors the selection onto ARAD.
+        /// - Selecting a non-emitting target on TSD leaves an unrelated ARAD target untouched.
+        /// - Clearing TSD clears ARAD only if ARAD still points at that same previously-synced emitter.
+        /// </summary>
+        internal static AradTsdSyncAction ComputeTsdToAradAction(
+            bool isTsdSelect,
+            bool tsdActorIsActiveRwrEmitter,
+            bool aradMatchesTsdActor)
+        {
+            if (isTsdSelect)
+            {
+                if (!tsdActorIsActiveRwrEmitter || aradMatchesTsdActor) return AradTsdSyncAction.None;
+                return AradTsdSyncAction.SelectTarget;
+            }
+            return aradMatchesTsdActor ? AradTsdSyncAction.ClearTarget : AradTsdSyncAction.None;
+        }
+
+        internal static bool AreActorsRelated(Actor a, Actor b)
+        {
+            if (a == null || b == null) return false;
+            if (a == b) return true;
+            if (a.parentActor != null && a.parentActor == b) return true;
+            if (b.parentActor != null && b.parentActor == a) return true;
+            if (a.parentActor != null && b.parentActor != null && a.parentActor == b.parentActor) return true;
+            return false;
+        }
     }
 
     /// <summary>
@@ -258,6 +316,12 @@ namespace F16RealismMod
         private WeaponManager wm;
         private TacticalSituationController tsc;
         private MFDRadarUI radarUI;
+        private MFDAntiRadarAttackDisplay arad;
+        private Actor lastTscSelectedActor;
+        internal static bool IsSyncingAradTsd;
+        private static readonly FieldInfo aradContactObjectsField = typeof(MFDAntiRadarAttackDisplay).GetField("contactObjects", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly MethodInfo aradSelectTargetMethod = typeof(MFDAntiRadarAttackDisplay).GetMethod("SelectTarget", BindingFlags.Instance | BindingFlags.NonPublic, null, new[] { typeof(ModuleRWR.RWRContact), typeof(bool) }, null);
+        private static readonly MethodInfo aradDeselectTargetMethod = typeof(MFDAntiRadarAttackDisplay).GetMethod("DeselectTarget", BindingFlags.Instance | BindingFlags.NonPublic, null, new[] { typeof(bool) }, null);
         private TargetingMFDPage tgpPage;
         private MeasurementManager measurements;
         private F16Apg83Controller apg83;
@@ -373,6 +437,11 @@ namespace F16RealismMod
 
             // Wire Sniper XR / TGP into TacticalSituationController dynamically for optical sensor fusion
             SyncOpticalTargeterToTsc();
+            arad = (wm != null && wm.arad != null)
+                ? wm.arad
+                : localTf.GetComponentInChildren<MFDAntiRadarAttackDisplay>(true);
+            tsc.OnUnitSelected += OnTscUnitSelected;
+            tsc.OnUnitDeselected += OnTscUnitDeselected;
             if (wm != null)
             {
                 wm.OnWeaponEquipped += OnWeaponInventoryChanged;
@@ -391,6 +460,114 @@ namespace F16RealismMod
         {
             SyncOpticalTargeterToTsc();
             RefreshButtonLabels();
+        }
+
+        private void OnTscUnitSelected(TacticalSituationController.TSTargetInfo info)
+        {
+            TacticalSituationController.TSActorTargetInfo actorInfo = info as TacticalSituationController.TSActorTargetInfo;
+            Actor selected = actorInfo != null ? actorInfo.actor : null;
+            lastTscSelectedActor = selected;
+            if (IsSyncingAradTsd || selected == null)
+                return;
+            SyncTsdSelectionToArad(arad, selected);
+        }
+
+        private void OnTscUnitDeselected()
+        {
+            Actor prev = lastTscSelectedActor;
+            lastTscSelectedActor = null;
+            if (IsSyncingAradTsd || prev == null || arad == null)
+                return;
+            bool aradMatches = ViperHsdLogic.AreActorsRelated(arad.selectedActor, prev);
+            if (ViperHsdLogic.ComputeTsdToAradAction(false, false, aradMatches) == AradTsdSyncAction.ClearTarget && aradDeselectTargetMethod != null)
+            {
+                IsSyncingAradTsd = true;
+                try { aradDeselectTargetMethod.Invoke(arad, new object[] { false }); }
+                finally { IsSyncingAradTsd = false; }
+            }
+        }
+
+        internal static void SyncTsdSelectionToArad(MFDAntiRadarAttackDisplay aradDisplay, Actor tsdActor)
+        {
+            if (IsSyncingAradTsd || aradDisplay == null || tsdActor == null)
+                return;
+            ModuleRWR rwr = aradDisplay.rwr;
+            if (rwr == null || rwr.contacts == null)
+                return;
+
+            ModuleRWR.RWRContact matched = null;
+            for (int i = 0; i < rwr.contacts.Length; i++)
+            {
+                ModuleRWR.RWRContact c = rwr.contacts[i];
+                if (c != null && c.active && c.radarActor != null && ViperHsdLogic.AreActorsRelated(c.radarActor, tsdActor))
+                {
+                    matched = c;
+                    break;
+                }
+            }
+
+            bool aradMatches = matched != null && ViperHsdLogic.AreActorsRelated(aradDisplay.selectedActor, matched.radarActor);
+            if (ViperHsdLogic.ComputeTsdToAradAction(true, matched != null, aradMatches) != AradTsdSyncAction.SelectTarget)
+                return;
+
+            Text[] contacts = aradContactObjectsField != null ? aradContactObjectsField.GetValue(aradDisplay) as Text[] : null;
+            if (aradSelectTargetMethod == null || contacts == null || matched.contactIndex < 0 || matched.contactIndex >= contacts.Length)
+                return;
+
+            IsSyncingAradTsd = true;
+            try
+            {
+                aradSelectTargetMethod.Invoke(aradDisplay, new object[] { matched, false });
+            }
+            finally
+            {
+                IsSyncingAradTsd = false;
+            }
+        }
+
+        internal static void SyncAradSelectionToTsd(MFDAntiRadarAttackDisplay aradDisplay, bool isSelect, Actor actor)
+        {
+            if (IsSyncingAradTsd || aradDisplay == null || aradDisplay.wm == null)
+                return;
+            if (!F16VehicleUtil.IsF16GameObject(aradDisplay.wm.gameObject))
+                return;
+            TacticalSituationController t = aradDisplay.wm.tsc;
+            if (t == null || actor == null)
+                return;
+
+            Actor curTsd = t.GetCurrentSelectionActor();
+            bool tsdMatches = ViperHsdLogic.AreActorsRelated(curTsd, actor);
+
+            Actor tscActorToSelect = null;
+            if (isSelect)
+            {
+                if (t.GetActorInfo(actor) != null)
+                    tscActorToSelect = actor;
+                else if (actor.parentActor != null && t.GetActorInfo(actor.parentActor) != null)
+                    tscActorToSelect = actor.parentActor;
+            }
+
+            AradTsdSyncAction action = ViperHsdLogic.ComputeAradToTsdAction(
+                isSelect,
+                tscActorToSelect != null,
+                tsdMatches,
+                curTsd != null);
+
+            if (action == AradTsdSyncAction.None)
+                return;
+
+            IsSyncingAradTsd = true;
+            try
+            {
+                if (action == AradTsdSyncAction.SelectTarget && tscActorToSelect != null)
+                    t.SelectUnit(tscActorToSelect);
+                else if (action == AradTsdSyncAction.ClearTarget)
+                    t.Deselect();
+            }
+            finally
+            {
+                IsSyncingAradTsd = false;
+            }
         }
 
         private void SyncOpticalTargeterToTsc()
@@ -1819,6 +1996,14 @@ namespace F16RealismMod
             enabled = false;
             StopAllCoroutines();
 
+            if (tsc != null)
+            {
+                tsc.OnUnitSelected -= OnTscUnitSelected;
+                tsc.OnUnitDeselected -= OnTscUnitDeselected;
+            }
+            lastTscSelectedActor = null;
+            arad = null;
+
             if (wm != null)
             {
                 wm.OnWeaponEquipped -= OnWeaponInventoryChanged;
@@ -1887,6 +2072,48 @@ namespace F16RealismMod
         {
             try { ViperHsdTsdPatch.ApplyToSpawnedF16(__instance); }
             catch (Exception ex) { Main.LogError("Error initializing MP F-16 HSD/TSD: " + ex); }
+        }
+    }
+
+    [HarmonyPatch(typeof(MFDAntiRadarAttackDisplay), "SelectTarget")]
+    internal static class MFDAntiRadarAttackDisplay_SelectTarget_ViperHsd_Patch
+    {
+        private static void Postfix(MFDAntiRadarAttackDisplay __instance)
+        {
+            try { ViperHsdTsdController.SyncAradSelectionToTsd(__instance, true, __instance.selectedActor); }
+            catch (Exception ex) { Main.LogError("Error syncing ARAD selection to TSD: " + ex); }
+        }
+    }
+
+    [HarmonyPatch(typeof(MFDAntiRadarAttackDisplay), "DeselectTarget")]
+    internal static class MFDAntiRadarAttackDisplay_DeselectTarget_ViperHsd_Patch
+    {
+        private static void Prefix(MFDAntiRadarAttackDisplay __instance, out Actor __state)
+        {
+            __state = __instance != null ? __instance.selectedActor : null;
+        }
+
+        private static void Postfix(MFDAntiRadarAttackDisplay __instance, Actor __state)
+        {
+            try { ViperHsdTsdController.SyncAradSelectionToTsd(__instance, false, __state); }
+            catch (Exception ex) { Main.LogError("Error syncing ARAD deselect to TSD: " + ex); }
+        }
+    }
+
+    [HarmonyPatch(typeof(MFDAntiRadarAttackDisplay), "OnActivatePage")]
+    internal static class MFDAntiRadarAttackDisplay_OnActivatePage_ViperHsd_Patch
+    {
+        private static void Postfix(MFDAntiRadarAttackDisplay __instance)
+        {
+            try
+            {
+                if (__instance == null || __instance.wm == null || __instance.wm.tsc == null) return;
+                if (!F16VehicleUtil.IsF16GameObject(__instance.wm.gameObject)) return;
+                Actor curTsd = __instance.wm.tsc.GetCurrentSelectionActor();
+                if (curTsd != null)
+                    ViperHsdTsdController.SyncTsdSelectionToArad(__instance, curTsd);
+            }
+            catch (Exception ex) { Main.LogError("Error syncing active TSD selection on ARAD open: " + ex); }
         }
     }
 }
