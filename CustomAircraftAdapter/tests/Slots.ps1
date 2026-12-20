@@ -5,58 +5,118 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-# Exercise the shipped allocator without initializing the Unity vehicle registry or lobby.
+# Exercise selectable alternate-spawn selection, cloning, and carrier sync without initializing Unity.
 [void][Reflection.Assembly]::LoadFrom((Join-Path $VtolManaged 'UnityEngine.CoreModule.dll'))
 [void][Reflection.Assembly]::LoadFrom((Join-Path $VtolManaged 'Assembly-CSharp.dll'))
 $assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path $Adapter).Path)
 $type = $assembly.GetType('CustomAircraftAdapter.MultiplayerSlotAdapter', $true)
 $flags = [Reflection.BindingFlags]'Static,NonPublic'
-$allocate = $type.GetMethod('AllocateSlotsForProfiles', $flags)
-$apply = $type.GetMethod('ApplyProfileFields', $flags)
+$getProfiles = $type.GetMethod('GetProfilesToAppend', $flags)
+$buildAlt = $type.GetMethod('BuildAlternateFields', $flags)
+$syncCarrier = $type.GetMethod('AppendCarrierSpawnAlts', $flags)
 $profileType = $assembly.GetType('CustomAircraftAdapter.AircraftProfile', $true)
 $constructor = $profileType.GetConstructors()[0]
-$letter = [Enum]::ToObject($constructor.GetParameters()[5].ParameterType, 0)
 $profiles = [Array]::CreateInstance($profileType, 3)
 $names = 'F-22A', 'F-16', 'A-10D'
-$priorities = @([string[]]@('F-45A', 'F/A-26B'), [string[]]@('F/A-26B', 'F-45A'), [string[]]@('AV-42C', 'T-55'))
 for ($i = 0; $i -lt $names.Length; $i++) {
     $name = $names[$i].PSObject.BaseObject
-    $profiles[$i] = $constructor.Invoke([object[]]($name, $name, '', '', '', $letter.PSObject.BaseObject, $priorities[$i].PSObject.BaseObject))
+    $profiles[$i] = $constructor.Invoke([object[]]($name, "[$name]", '', '', ''))
 }
 
-function Assert-Allocation([string] $case, [object[]] $vehicles, [hashtable] $expected) {
-    $slots = [Collections.Generic.List[Collections.Generic.Dictionary[string,string]]]::new()
-    foreach ($vehicle in $vehicles) {
-        $fields = [Collections.Generic.Dictionary[string,string]]::new()
-        if ($null -ne $vehicle) { $fields['vehicle'] = $vehicle }
-        $fields['equipment'] = 'author restriction'
-        $slots.Add($fields)
+function Assert-Append([string] $case, $baseVehicle, [object[]] $existingAltVehicles, [string] $expected) {
+    $baseFields = [Collections.Generic.Dictionary[string,string]]::new()
+    if ($null -ne $baseVehicle) { $baseFields['vehicle'] = $baseVehicle }
+    $baseFields['equipment'] = 'author restriction'
+
+    $altList = [Collections.Generic.List[Collections.Generic.Dictionary[string,string]]]::new()
+    foreach ($av in $existingAltVehicles) {
+        $d = [Collections.Generic.Dictionary[string,string]]::new()
+        if ($null -ne $av) { $d['vehicle'] = $av }
+        $altList.Add($d)
     }
-    $slots.Add($null)
-    $actual = $allocate.Invoke($null, [object[]]($slots.PSObject.BaseObject, $profiles.PSObject.BaseObject))
-    if ($actual.Count -ne $expected.Count) { throw "${case}: unexpected number of assigned profiles: $($actual.Count)" }
-    foreach ($profile in $profiles) {
-        $name = $profile.VehicleName
-        if (!$expected.ContainsKey($name)) { continue }
-        $indices = $actual[$profile] -join ','
-        if ($indices -ne $expected[$name]) { throw "${case}: expected $name slots $($expected[$name]); got $indices" }
+
+    $actual = $getProfiles.Invoke($null, [object[]]($baseFields.PSObject.BaseObject, $altList.PSObject.BaseObject, $profiles.PSObject.BaseObject))
+    $actualStr = ($actual | ForEach-Object { $_.VehicleName }) -join ','
+    if ($actualStr -ne $expected) {
+        throw "${case}: expected '$expected'; got '$actualStr'"
+    }
+    # Base vanilla slot fields must NEVER be mutated by GetProfilesToAppend.
+    if ($null -ne $baseVehicle -and $baseFields['vehicle'] -ne $baseVehicle) {
+        throw "${case}: base vehicle was mutated."
+    }
+    if ($baseFields['equipment'] -ne 'author restriction') {
+        throw "${case}: base equipment restriction was mutated."
     }
 }
 
-Assert-Allocation 'Native only, two profiles missing' @('F-22A') @{}
-Assert-Allocation 'No eligible donor' @('AH-94', 'other mod', $null, '', ' ', 'F-45A?') @{}
-Assert-Allocation 'One reserve cannot cover two missing profiles' @(' f-22a ', 'AH-94', 'T-55', 'other mod') @{'F-16' = '2'}
-Assert-Allocation 'Surplus before preferred reserve' @('F-45A', 'F/A-26B', 'F/A-26B', 'A-10D') @{'F-22A' = '2'; 'F-16' = '1'}
-Assert-Allocation 'Tail first, round robin, retain flight leads' @('F-45A', 'F-45A', 'F-45A', 'F-45A', 'F-45A', 'A-10D', 'AV-42C') @{'F-22A' = '4,2'; 'F-16' = '3,1'}
-Assert-Allocation 'Four slot cap' @('F-22A', 'F-16', 'EF-24G', 'EF-24G', 'EF-24G', 'EF-24G', 'EF-24G', 'EF-24G') @{'A-10D' = '7,6,5,4'}
+# Fixed-wing vanilla donors get all missing custom aircraft appended in deterministic order.
+Assert-Append 'F/A-26B donor gets all 3 custom alts' 'F/A-26B' @() 'F-22A,F-16,A-10D'
+Assert-Append 'F-45A donor gets all 3 custom alts' 'F-45A' @() 'F-22A,F-16,A-10D'
+Assert-Append 'EF-24G 2-seat donor gets all 3 custom alts' 'EF-24G' @() 'F-22A,F-16,A-10D'
+Assert-Append 'T-55 2-seat donor gets all 3 custom alts' 'T-55' @() 'F-22A,F-16,A-10D'
+Assert-Append 'AV-42C donor gets all 3 custom alts' 'AV-42C' @() 'F-22A,F-16,A-10D'
 
-# Even a direct conversion attempt must preserve a native alternate's vehicle and restrictions.
-$native = [Collections.Generic.Dictionary[string,string]]::new()
-$native['vehicle'] = 'F-22A'
-$native['equipment'] = 'author restriction'
-$apply.Invoke($null, [object[]]($native.PSObject.BaseObject, $profiles[1].PSObject.BaseObject))
-if ($native['vehicle'] -ne 'F-22A' -or $native['equipment'] -ne 'author restriction') {
-    throw 'Native slot was replaced or its equipment restriction cleared.'
+# Existing custom alt on a vanilla donor is not duplicated; remaining custom profiles still append.
+Assert-Append 'Existing F-16 alt skipped' 'F/A-26B' @('F-45A', ' f-16 ') 'F-22A,A-10D'
+Assert-Append 'All 3 custom alts already present' 'F/A-26B' @('F-22A', 'F-16', 'A-10D') ''
+
+# Helicopters, native custom slots, other mods, and invalid slots are left completely untouched.
+foreach ($untouched in @('AH-94', 'F-22A', 'F-16', 'A-10D', 'other mod', $null, '', ' ', 'F-45A?')) {
+    Assert-Append "Untouched slot '$untouched'" $untouched @() ''
+}
+
+# BuildAlternateFields clones mission fields, enables selectableAltSpawn, clears restrictions, and leaves baseFields untouched.
+$base = [Collections.Generic.Dictionary[string,string]]::new()
+$base['vehicle'] = 'EF-24G'
+$base['equipment'] = 'restricted_eq;'
+$base['slots'] = '2'
+$base['unitGroup'] = 'Allied:Alpha'
+$base['startMode'] = 'Cold'
+$base['lifeCount'] = '3'
+$base['b_eqAssignmentMode'] = 'True'
+$base['forcedEquipsList'] = 'aim120'
+$base['liveryRef'] = 'custom_livery'
+$base['slotLabel'] = 'SEAD 1'
+
+$altFields = $buildAlt.Invoke($null, [object[]]($base.PSObject.BaseObject, $profiles[1].PSObject.BaseObject))
+if ($base['vehicle'] -ne 'EF-24G' -or $base['equipment'] -ne 'restricted_eq;' -or $base['slots'] -ne '2') {
+    throw 'BuildAlternateFields mutated the base vanilla slot dictionary.'
+}
+if ($altFields['vehicle'] -ne 'F-16' -or
+    $altFields['equipment'] -ne '' -or
+    $altFields['slots'] -ne '1' -or
+    $altFields['b_eqAssignmentMode'] -ne 'False' -or
+    $altFields['forcedEquipsList'] -ne '' -or
+    $altFields['liveryRef'] -ne '' -or
+    $altFields['selectableAltSpawn'] -ne 'True' -or
+    $altFields['unitGroup'] -ne 'Allied:Alpha' -or
+    $altFields['startMode'] -ne 'Cold' -or
+    $altFields['lifeCount'] -ne '3' -or
+    $altFields['slotLabel'] -ne 'SEAD 1') {
+    throw 'BuildAlternateFields produced unexpected field values.'
+}
+
+# Carrier spawn sync: bays hosting base spawn (-1, implicit or explicit) get new alt indices appended;
+# alt-only bays and unrelated bays stay untouched.
+$addedByUnit = [Collections.Generic.Dictionary[int, Collections.Generic.List[int]]]::new()
+$alts42 = [Collections.Generic.List[int]]::new()
+$alts42.Add(0); $alts42.Add(1); $alts42.Add(2)
+$addedByUnit[42] = $alts42
+
+$alts55 = [Collections.Generic.List[int]]::new()
+$alts55.Add(1); $alts55.Add(2); $alts55.Add(3)
+$addedByUnit[55] = $alts55
+
+$rawCarrier = '0:99;1:42;2:55:-1:0;3:55:0;4:-1;'
+$updatedCarrier = $syncCarrier.Invoke($null, [object[]]($rawCarrier, $addedByUnit.PSObject.BaseObject))
+$expectedCarrier = '0:99;1:42:-1:0:1:2;2:55:-1:0:1:2:3;3:55:0;4:-1;'
+if ($updatedCarrier -ne $expectedCarrier) {
+    throw "Carrier spawn sync mismatch: expected '$expectedCarrier'; got '$updatedCarrier'"
+}
+# Idempotence: running carrier sync a second time must not duplicate alt indices.
+$updatedCarrier2 = $syncCarrier.Invoke($null, [object[]]($updatedCarrier, $addedByUnit.PSObject.BaseObject))
+if ($updatedCarrier2 -ne $expectedCarrier) {
+    throw "Carrier spawn sync not idempotent: got '$updatedCarrier2'"
 }
 
 # VTOL VR's Mono/HarmonyX runtime throws PlatformNotSupportedException on `out` / `__state` / `__args`

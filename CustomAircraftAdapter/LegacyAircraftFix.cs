@@ -16,17 +16,13 @@ namespace CustomAircraftAdapter
         public readonly string StandaloneCampaignId;
         public readonly string StandaloneTitle;
         public readonly string StandaloneDescription;
-        public readonly PhoneticLetters PreferredFlightCallsign;
-        public readonly string[] DonorVehiclePriority;
 
         public AircraftProfile(
             string vehicleName,
             string displayTag,
             string campaignPrefix,
             string standaloneTitle,
-            string standaloneDescription,
-            PhoneticLetters preferredFlightCallsign,
-            string[] donorVehiclePriority)
+            string standaloneDescription)
         {
             VehicleName = vehicleName;
             DisplayTag = displayTag;
@@ -34,8 +30,6 @@ namespace CustomAircraftAdapter
             StandaloneCampaignId = campaignPrefix + "standalone";
             StandaloneTitle = standaloneTitle;
             StandaloneDescription = standaloneDescription;
-            PreferredFlightCallsign = preferredFlightCallsign;
-            DonorVehiclePriority = donorVehiclePriority;
         }
     }
 
@@ -121,27 +115,21 @@ namespace CustomAircraftAdapter
                 "[F-22A]",
                 "f22_ws_",
                 "[F-22A] Workshop Scenarios",
-                "Installed single-player Steam Workshop scenarios adapted for the F-22A Raptor.",
-                PhoneticLetters.Romeo,
-                new string[] { "F-45A", "F/A-26B", "EF-24G", "T-55", "AV-42C" }),
+                "Installed single-player Steam Workshop scenarios adapted for the F-22A Raptor."),
 
             new AircraftProfile(
                 "F-16",
                 "[F-16]",
                 "f16_ws_",
                 "[F-16] Workshop Scenarios",
-                "Installed single-player Steam Workshop scenarios adapted for the F-16 Viper.",
-                PhoneticLetters.Victor,
-                new string[] { "F/A-26B", "F-45A", "T-55", "EF-24G", "AV-42C" }),
+                "Installed single-player Steam Workshop scenarios adapted for the F-16 Viper."),
 
             new AircraftProfile(
                 "A-10D",
                 "[A-10D]",
                 "a10_ws_",
                 "[A-10D] Workshop Scenarios",
-                "Installed single-player Steam Workshop scenarios adapted for the A-10D Warthog.",
-                PhoneticLetters.Whiskey,
-                new string[] { "AV-42C", "T-55", "F/A-26B", "EF-24G", "F-45A" })
+                "Installed single-player Steam Workshop scenarios adapted for the A-10D Warthog.")
         };
 
         private static readonly HashSet<string> VanillaVehicles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

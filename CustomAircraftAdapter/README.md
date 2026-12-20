@@ -47,6 +47,10 @@ This patch gives the fixes already included in the v1.0.1 GitHub build a distinc
 ### v1.0.3 — HarmonyX Startup Patch Fix
 - **Custom Aircraft Patching (`LegacyAircraftFix.cs`):** Replaced `out PlayerVehicle __state` on `VTResources.SetupExternalVehicle` with a thread-local scope stack so HarmonyX no longer throws `PlatformNotSupportedException` (`System.Reflection.Emit.ILGeneration`) on VTOL VR Mod Loader's Mono runtime—restoring patching for `CustomAircraftAdapter` and all downstream custom aircraft realism mods (`F22RealismMod`, `F16RealismMod`, `A10RealismMod`).
 
+### v1.0.4 — Non-Destructive Multiplayer Selectable Alternate Spawns
+- **Zero Eaten Slots (`MultiplayerSlotAdapter.cs`):** Replaced donor-slot overwriting with VTOL VR's native **Selectable Alternate Spawns** on every fixed-wing PvE multiplayer slot. All stock aircraft slots (`F/A-26B`, `F-45A`, `EF-24G`, `T-55`, `AV-42C`, `AH-94`) stay intact as their default aircraft; players in any fixed-wing slot can use **Select Spawn** in the briefing room to switch freely between the original vanilla aircraft and any loaded custom aircraft (`F-22A`, `F-16`, `A-10D`).
+- **Carrier Bay & Client Sync:** Automatically registers appended custom-aircraft alternates on carrier deck bays hosting the base slot and runs identically on host and clients so alternate-spawn indices stay in sync over MP.
+
 ## Building
 
 Requires VTOL VR and VTOL VR Mod Loader installed at the default Steam paths (configurable via `VtolManaged` / `ModLoaderManaged` in `CustomAircraftAdapter.csproj`):

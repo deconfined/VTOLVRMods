@@ -7,15 +7,13 @@ using VTOLVR.Multiplayer;
 namespace CustomAircraftAdapter
 {
     /// <summary>
-    /// Adapts hosted multiplayer PvE scenarios in memory for every currently loaded custom aircraft
-    /// (F-22A, F-16, A-10D), allocating up to a 4-ship flight per installed aircraft whenever surplus
-    /// fixed-wing slots allow and grouping each aircraft into its own dedicated phonetic flight
-    /// (Romeo = F-22A, Victor = F-16, Whiskey = A-10D).
+    /// Adds loaded custom aircraft (F-22A, F-16, A-10D) as selectable alternate spawns on every
+    /// fixed-wing PvE multiplayer slot without overwriting or removing any vanilla aircraft slots.
+    /// Each slot defaults to its original vanilla aircraft (altIdx = -1) and lets players switch
+    /// between the vanilla aircraft and any installed custom aircraft in the MP briefing room.
     /// </summary>
     internal static class MultiplayerSlotAdapter
     {
-        private const int MaxSlotsPerAircraft = 4;
-
         private static readonly HashSet<string> FixedWingDonors = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "F-45A",
@@ -25,32 +23,29 @@ namespace CustomAircraftAdapter
             "AV-42C"
         };
 
-        // IDs can be reused. Only fields we actually converted belong to us, including alternates.
+        // Track only the scenario and alternate-spawn field dictionaries we created.
         private static WeakReference<VTScenario> adaptedScenario;
-        private static ConditionalWeakTable<Dictionary<string, string>, AircraftProfile> convertedFields;
-
-        private static bool convertedSlotsGrouped;
+        private static ConditionalWeakTable<Dictionary<string, string>, AircraftProfile> addedAltFields;
 
         public static void Cleanup()
         {
             adaptedScenario = null;
-            convertedFields = null;
-            convertedSlotsGrouped = false;
+            addedAltFields = null;
         }
 
         public static void AdaptCurrentMultiplayerScenario(VTScenario scenarioOverride = null)
         {
-            GetOrAdaptHostedSlots(scenarioOverride ?? VTScenario.current);
+            GetOrAdaptMultiplayerSlots(scenarioOverride ?? VTScenario.current);
         }
 
-        private static List<UnitSpawner> GetOrAdaptHostedSlots(VTScenario scenario)
+        private static List<UnitSpawner> GetOrAdaptMultiplayerSlots(VTScenario scenario)
         {
             VTScenario previous;
             if (adaptedScenario != null &&
                 (!adaptedScenario.TryGetTarget(out previous) || !ReferenceEquals(previous, scenario)))
                 Cleanup();
 
-            if (scenario == null || !scenario.multiplayer || !VTOLMPLobbyManager.isLobbyHost ||
+            if (scenario == null || !scenario.multiplayer ||
                 scenario.units == null || scenario.units.units == null)
                 return null;
 
@@ -61,12 +56,12 @@ namespace CustomAircraftAdapter
                 if (spawner == null || !(spawner.prefabUnitSpawn is MultiplayerSpawn))
                     continue;
 
-                // A playable team on both sides means PvP, even if only one has donors.
+                // A playable team on both sides means PvP; leave PvP scenarios untouched.
                 if (targetSpawners.Count != 0 && targetSpawners[0].team != spawner.team)
                     return null;
 
                 targetSpawners.Add(spawner);
-                if (!alreadyAdapted && GetConvertedProfile(spawner.unitFields) != null)
+                if (!alreadyAdapted && HasAdapterAlternates(spawner))
                     alreadyAdapted = true;
             }
 
@@ -75,6 +70,7 @@ namespace CustomAircraftAdapter
             if (alreadyAdapted)
                 return targetSpawners;
 
+            // Deterministic SupportedAircraft order so host and every client assign identical altSpawnIdx values.
             List<AircraftProfile> loadedProfiles = LegacyAircraftFix.GetLoadedSupportedProfiles();
             if (loadedProfiles.Count == 0)
                 return null;
@@ -82,300 +78,316 @@ namespace CustomAircraftAdapter
             LegacyAircraftFix.RepairAllLoadedExternalVehicles();
             targetSpawners.Sort((a, b) => a.unitInstanceID.CompareTo(b.unitInstanceID));
 
-            // A slot and its alternates must be safe to convert together.
-            var slots = new List<Dictionary<string, string>>(targetSpawners.Count);
+            adaptedScenario = new WeakReference<VTScenario>(scenario);
+            addedAltFields = new ConditionalWeakTable<Dictionary<string, string>, AircraftProfile>();
+
+            var addedAltsByUnitId = new Dictionary<int, List<int>>();
+            int adaptedSlotCount = 0;
+            int totalAltsAdded = 0;
+
             foreach (UnitSpawner spawner in targetSpawners)
             {
-                var fields = spawner.unitFields;
-                if (spawner.alternateSpawns != null && FixedWingDonors.Contains(GetVehicleField(fields)))
+                var existingAltFieldList = CollectExistingAltFields(spawner);
+                List<AircraftProfile> toAppend = GetProfilesToAppend(spawner.unitFields, existingAltFieldList, loadedProfiles);
+                if (toAppend.Count == 0)
+                    continue;
+
+                bool wasSelectable = IsTruthyField(spawner.unitFields, "selectableAltSpawn");
+                spawner.unitFields["selectableAltSpawn"] = "True";
+                if (!wasSelectable)
                 {
-                    foreach (var alt in spawner.alternateSpawns)
-                    {
-                        if (alt == null || !FixedWingDonors.Contains(GetVehicleField(alt.unitFields)))
-                        {
-                            fields = null;
-                            break;
-                        }
-                    }
+                    // Ensure the original vanilla aircraft (altIdx = -1) remains selectable in the picker.
+                    spawner.mpSelectEnabled = true;
                 }
-                slots.Add(fields);
+
+                var mpSpawn = spawner.spawnedUnit as MultiplayerSpawn;
+                if (mpSpawn != null)
+                    mpSpawn.selectableAltSpawn = true;
+
+                if (spawner.alternateSpawns == null)
+                    spawner.alternateSpawns = new List<UnitSpawner.AlternateSpawn>(toAppend.Count);
+
+                var addedIndices = new List<int>(toAppend.Count);
+                for (int i = 0; i < toAppend.Count; i++)
+                {
+                    AircraftProfile profile = toAppend[i];
+                    Dictionary<string, string> altFields = BuildAlternateFields(spawner.unitFields, profile);
+                    addedAltFields.Add(altFields, profile);
+
+                    var alt = new UnitSpawner.AlternateSpawn();
+                    alt.globalPos = spawner.originalGlobalPos;
+                    alt.rotation = spawner.spawnerRotation;
+                    alt.onCarrier = spawner.onCarrier;
+                    alt.placementMode = spawner.editorPlacementMode;
+                    alt.weight = 0f;            // Never randomly rolled; vanilla aircraft stays the default spawn.
+                    alt.mpSelectEnabled = true; // Selectable in the MP briefing room Select Spawn UI.
+                    alt.unitFields = altFields;
+
+                    int newIdx = spawner.alternateSpawns.Count;
+                    spawner.alternateSpawns.Add(alt);
+                    addedIndices.Add(newIdx);
+                    totalAltsAdded++;
+                }
+
+                addedAltsByUnitId[spawner.unitInstanceID] = addedIndices;
+                adaptedSlotCount++;
             }
 
-            var allocations = AllocateSlotsForProfiles(slots, loadedProfiles);
-            if (allocations.Count == 0)
-                return null;
-
-            adaptedScenario = new WeakReference<VTScenario>(scenario);
-            convertedFields = new ConditionalWeakTable<Dictionary<string, string>, AircraftProfile>();
-            convertedSlotsGrouped = false;
-
-            int totalConverted = 0;
-            foreach (var allocation in allocations)
+            if (addedAltsByUnitId.Count > 0)
             {
-                AircraftProfile profile = allocation.Key;
-                foreach (int index in allocation.Value)
-                {
-                    UnitSpawner spawner = targetSpawners[index];
-                    string origVeh = GetVehicleField(spawner.unitFields);
-                    ConvertSpawnerToProfile(spawner, profile);
-                    totalConverted++;
-
-                    int altCount = spawner.alternateSpawns != null ? spawner.alternateSpawns.Count : 0;
-                    Main.Log("MP Slot adapted: unitID=" + spawner.unitInstanceID +
-                             " (" + origVeh + " -> " + profile.VehicleName + ", altSpawns=" + altCount + ")");
-                }
+                int carriersUpdated = SyncCarrierSpawnPoints(scenario, addedAltsByUnitId);
+                Main.Log("MP scenario '" + (scenario.scenarioName ?? "") + "': retained all " +
+                         targetSpawners.Count + " stock slots and added " + totalAltsAdded +
+                         " selectable custom-aircraft alt spawns across " + adaptedSlotCount +
+                         " fixed-wing slots (carriers synced: " + carriersUpdated + ").");
             }
 
-            Main.Log("MP scenario '" + (scenario.scenarioName ?? "") + "': adapted " +
-                     totalConverted + " of " + targetSpawners.Count + " player slots across " +
-                     allocations.Count + " custom aircraft.");
             return targetSpawners;
         }
 
-        // Input order is ascending unit ID. Pop from the tail so the vanilla lead survives
-        // unless a missing profile needs a first slot and all surplus has been exhausted.
-        private static Dictionary<AircraftProfile, List<int>> AllocateSlotsForProfiles(
-            List<Dictionary<string, string>> slots, IList<AircraftProfile> profiles)
-        {
-            var existingVehicles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var donors = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < slots.Count; i++)
-            {
-                string vehicle = GetVehicleField(slots[i]);
-                if (!FixedWingDonors.Contains(vehicle))
-                {
-                    existingVehicles.Add(vehicle);
-                    continue;
-                }
-
-                List<int> indices;
-                if (!donors.TryGetValue(vehicle, out indices))
-                    donors[vehicle] = indices = new List<int>();
-                indices.Add(i);
-            }
-
-            var allocations = new Dictionary<AircraftProfile, List<int>>();
-            for (int round = 0; round < MaxSlotsPerAircraft; round++)
-            {
-                for (int p = 0; p < profiles.Count; p++)
-                {
-                    AircraftProfile profile = profiles[p];
-                    if (existingVehicles.Contains(profile.VehicleName))
-                        continue;
-
-                    int index = PopPreferredSlot(donors, profile.DonorVehiclePriority, 1);
-                    if (index < 0 && round == 0)
-                        index = PopPreferredSlot(donors, profile.DonorVehiclePriority, 0);
-                    if (index < 0)
-                        return allocations;
-
-                    if (round == 0)
-                        allocations[profile] = new List<int>(MaxSlotsPerAircraft);
-                    allocations[profile].Add(index);
-                }
-
-                if (allocations.Count == 0)
-                    break;
-            }
-
-            return allocations;
-        }
-
-        private static int PopPreferredSlot(
-            Dictionary<string, List<int>> donors, string[] priorityOrder, int reserve)
-        {
-            List<int> selected = null;
-            if (priorityOrder != null)
-            {
-                foreach (string vehicle in priorityOrder)
-                {
-                    if (donors.TryGetValue(vehicle, out selected) && selected.Count > reserve)
-                        break;
-                }
-            }
-
-            if (selected == null || selected.Count <= reserve)
-            {
-                foreach (var pool in donors.Values)
-                {
-                    if (pool.Count > reserve)
-                    {
-                        selected = pool;
-                        break;
-                    }
-                }
-            }
-
-            if (selected == null || selected.Count <= reserve)
-                return -1;
-
-            int last = selected.Count - 1;
-            int index = selected[last];
-            selected.RemoveAt(last);
-            return index;
-        }
-
-        private static AircraftProfile GetConvertedProfile(Dictionary<string, string> fields)
-        {
-            AircraftProfile profile;
-            if (fields != null && convertedFields != null && convertedFields.TryGetValue(fields, out profile) &&
-                string.Equals(GetVehicleField(fields), profile.VehicleName, StringComparison.OrdinalIgnoreCase))
-                return profile;
-            return null;
-        }
-
-        public static void EnforceUnrestrictedEquipmentAndGroupFlights(VTScenario scenarioOverride = null)
+        public static void EnforceUnrestrictedEquipment(VTScenario scenarioOverride = null)
         {
             VTScenario scenario = scenarioOverride ?? VTScenario.current;
-            var slots = GetOrAdaptHostedSlots(scenario);
+            var slots = GetOrAdaptMultiplayerSlots(scenario);
             if (slots == null)
                 return;
 
-            var spawnersByProfile = !convertedSlotsGrouped && scenario.groups != null
-                ? new Dictionary<AircraftProfile, List<UnitSpawner>>() : null;
             foreach (UnitSpawner spawner in slots)
             {
-                AircraftProfile profile = GetConvertedProfile(spawner.unitFields);
-                if (profile == null)
+                if (spawner == null || spawner.alternateSpawns == null)
                     continue;
 
-                // In VTOL VR MP, MultiplayerSpawn.equipment is a blacklist: "" = all equips allowed.
-                spawner.unitFields["equipment"] = "";
-                if (spawner.alternateSpawns != null)
-                {
-                    foreach (var alt in spawner.alternateSpawns)
-                    {
-                        if (alt != null && GetConvertedProfile(alt.unitFields) == profile)
-                            alt.unitFields["equipment"] = "";
-                    }
-                }
-
-                if (spawnersByProfile == null)
-                    continue;
-
-                List<UnitSpawner> list;
-                if (!spawnersByProfile.TryGetValue(profile, out list))
-                    spawnersByProfile[profile] = list = new List<UnitSpawner>();
-                list.Add(spawner);
-            }
-
-            if (spawnersByProfile != null)
-                GroupConvertedFlights(scenario, spawnersByProfile);
-        }
-
-        private static void GroupConvertedFlights(VTScenario scenario,
-            Dictionary<AircraftProfile, List<UnitSpawner>> spawnersByProfile)
-        {
-            for (int p = 0; p < LegacyAircraftFix.SupportedAircraft.Length; p++)
-            {
-                AircraftProfile profile = LegacyAircraftFix.SupportedAircraft[p];
-                List<UnitSpawner> spawners;
-                if (!spawnersByProfile.TryGetValue(profile, out spawners) || spawners.Count == 0)
-                    continue;
-
-                // Sort deterministically by unitInstanceID (matching VTOLMPSceneManager.SlotComparer)
-                spawners.Sort((a, b) => a.unitInstanceID.CompareTo(b.unitInstanceID));
-
-                Teams team = spawners[0].team;
-                PhoneticLetters chosenLetter;
-                if (!TryPickUnusedFlightLetter(scenario.groups, team, profile.PreferredFlightCallsign, out chosenLetter))
-                {
-                    Main.LogWarn("No unused phonetic callsign available for " + profile.VehicleName + " flight grouping.");
-                    continue;
-                }
-
-                for (int i = 0; i < spawners.Count; i++)
-                {
-                    UnitSpawner sp = spawners[i];
-                    scenario.groups.RemoveUnitFromGroups(sp);
-                    scenario.groups.AddUnitToGroup(sp, chosenLetter);
-
-                    string grpValue;
-                    if (sp.unitFields != null && sp.unitFields.TryGetValue("unitGroup", out grpValue) &&
-                        sp.alternateSpawns != null)
-                    {
-                        for (int a = 0; a < sp.alternateSpawns.Count; a++)
-                        {
-                            var alt = sp.alternateSpawns[a];
-                            if (alt != null && GetConvertedProfile(alt.unitFields) == profile)
-                                alt.unitFields["unitGroup"] = grpValue;
-                        }
-                    }
-                }
-
-                Main.Log("Grouped " + spawners.Count + " " + profile.VehicleName + " MP slots into unified flight '" +
-                         chosenLetter + "' (" + chosenLetter + " 1-1" +
-                         (spawners.Count > 1 ? " .. " + chosenLetter + " 1-" + spawners.Count : "") + ").");
-            }
-
-            convertedSlotsGrouped = true;
-        }
-
-        private static bool TryPickUnusedFlightLetter(
-            VTUnitGroup groups,
-            Teams team,
-            PhoneticLetters preferred,
-            out PhoneticLetters chosen)
-        {
-            if (groups.GetUnitGroup(team, preferred) == null)
-            {
-                chosen = preferred;
-                return true;
-            }
-
-            for (int idx = 0; idx < 26; idx++)
-            {
-                PhoneticLetters candidate = (PhoneticLetters)idx;
-                if (groups.GetUnitGroup(team, candidate) == null)
-                {
-                    chosen = candidate;
-                    return true;
-                }
-            }
-
-            chosen = preferred;
-            return false;
-        }
-
-        private static void ConvertSpawnerToProfile(UnitSpawner spawner, AircraftProfile profile)
-        {
-            if (spawner == null || profile == null) return;
-
-            ApplyProfileFields(spawner.unitFields, profile);
-
-            if (spawner.alternateSpawns != null)
-            {
+                bool touchedSlot = false;
                 for (int i = 0; i < spawner.alternateSpawns.Count; i++)
                 {
                     var alt = spawner.alternateSpawns[i];
-                    if (alt != null)
-                        ApplyProfileFields(alt.unitFields, profile);
+                    if (alt != null && GetAddedProfile(alt.unitFields) != null)
+                    {
+                        // In VTOL VR MP, MultiplayerSpawn.equipment is a blacklist: "" = all equips allowed.
+                        alt.unitFields["equipment"] = "";
+                        alt.unitFields["selectableAltSpawn"] = "True";
+                        touchedSlot = true;
+                    }
+                }
+
+                if (touchedSlot)
+                {
+                    var mpSpawn = spawner.spawnedUnit as MultiplayerSpawn;
+                    if (mpSpawn != null)
+                        mpSpawn.selectableAltSpawn = true;
                 }
             }
         }
 
-        private static void ApplyProfileFields(Dictionary<string, string> fields, AircraftProfile profile)
+        internal static List<AircraftProfile> GetProfilesToAppend(
+            Dictionary<string, string> baseFields,
+            IList<Dictionary<string, string>> existingAltFields,
+            IList<AircraftProfile> loadedProfiles)
         {
-            if (!FixedWingDonors.Contains(GetVehicleField(fields))) return;
+            var result = new List<AircraftProfile>();
+            if (baseFields == null || loadedProfiles == null || loadedProfiles.Count == 0)
+                return result;
 
-            convertedFields.Add(fields, profile);
+            string baseVehicle = GetVehicleField(baseFields);
+            if (!FixedWingDonors.Contains(baseVehicle))
+                return result;
+
+            var existingVehicles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            existingVehicles.Add(baseVehicle);
+
+            if (existingAltFields != null)
+            {
+                for (int i = 0; i < existingAltFields.Count; i++)
+                {
+                    string altVehicle = GetVehicleField(existingAltFields[i]);
+                    if (!string.IsNullOrEmpty(altVehicle))
+                        existingVehicles.Add(altVehicle);
+                }
+            }
+
+            for (int i = 0; i < loadedProfiles.Count; i++)
+            {
+                AircraftProfile profile = loadedProfiles[i];
+                if (profile != null && !existingVehicles.Contains(profile.VehicleName))
+                    result.Add(profile);
+            }
+
+            return result;
+        }
+
+        internal static Dictionary<string, string> BuildAlternateFields(
+            Dictionary<string, string> baseFields,
+            AircraftProfile profile)
+        {
+            var fields = new Dictionary<string, string>();
+            if (baseFields != null)
+            {
+                foreach (var kv in baseFields)
+                    fields[kv.Key] = kv.Value;
+            }
+
             fields["vehicle"] = profile.VehicleName;
             fields["equipment"] = "";
             fields["slots"] = "1";
             fields["b_eqAssignmentMode"] = "False";
             fields["forcedEquipsList"] = "";
             fields["liveryRef"] = "";
+            fields["selectableAltSpawn"] = "True";
+            return fields;
+        }
 
-            string oldLabel;
-            fields.TryGetValue("slotLabel", out oldLabel);
-            if (string.IsNullOrEmpty(oldLabel))
+        /// <summary>
+        /// Updates AICarrierSpawn.carrierSpawns entries (format: "bayIdx:unitID[:alt0:alt1...];...")
+        /// so any carrier bay hosting a slot's base spawn (-1) also hosts our newly appended
+        /// custom-aircraft alternate spawns on the same carrier deck/catapult bay.
+        /// </summary>
+        internal static string AppendCarrierSpawnAlts(
+            string rawCarrierSpawns,
+            Dictionary<int, List<int>> addedAltsByUnitId)
+        {
+            if (string.IsNullOrEmpty(rawCarrierSpawns) || addedAltsByUnitId == null || addedAltsByUnitId.Count == 0)
+                return rawCarrierSpawns;
+
+            List<string> entries = ConfigNodeUtils.ParseList(rawCarrierSpawns);
+            if (entries == null || entries.Count == 0)
+                return rawCarrierSpawns;
+
+            bool changed = false;
+            for (int i = 0; i < entries.Count; i++)
             {
-                fields["slotLabel"] = profile.VehicleName;
+                string entry = entries[i];
+                if (string.IsNullOrEmpty(entry))
+                    continue;
+
+                string[] parts = entry.Split(':');
+                if (parts.Length < 2)
+                    continue;
+
+                int unitId;
+                if (!int.TryParse(parts[1], out unitId))
+                    continue;
+
+                List<int> addedAlts;
+                if (!addedAltsByUnitId.TryGetValue(unitId, out addedAlts) || addedAlts == null || addedAlts.Count == 0)
+                    continue;
+
+                var existingAlts = new HashSet<int>();
+                bool hostsBaseSpawn = false;
+
+                if (parts.Length == 2)
+                {
+                    // VTOL VR CarrierSpawnPoint.ConstructFromValue defaults 2-part entries to alts = [-1].
+                    hostsBaseSpawn = true;
+                    existingAlts.Add(-1);
+                }
+                else
+                {
+                    for (int p = 2; p < parts.Length; p++)
+                    {
+                        int altIdx;
+                        if (int.TryParse(parts[p], out altIdx))
+                        {
+                            existingAlts.Add(altIdx);
+                            if (altIdx == -1)
+                                hostsBaseSpawn = true;
+                        }
+                    }
+                }
+
+                if (!hostsBaseSpawn)
+                    continue;
+
+                var updated = entry;
+                if (parts.Length == 2)
+                    updated += ":-1";
+
+                bool entryChanged = false;
+                for (int a = 0; a < addedAlts.Count; a++)
+                {
+                    int newAlt = addedAlts[a];
+                    if (existingAlts.Add(newAlt))
+                    {
+                        updated += ":" + newAlt;
+                        entryChanged = true;
+                    }
+                }
+
+                if (entryChanged)
+                {
+                    entries[i] = updated;
+                    changed = true;
+                }
             }
-            else if (oldLabel.IndexOf(profile.VehicleName, StringComparison.OrdinalIgnoreCase) < 0)
+
+            return changed ? ConfigNodeUtils.WriteList(entries) : rawCarrierSpawns;
+        }
+
+        private static int SyncCarrierSpawnPoints(VTScenario scenario, Dictionary<int, List<int>> addedAltsByUnitId)
+        {
+            int updatedCount = 0;
+            foreach (UnitSpawner unit in scenario.units.units.Values)
             {
-                fields["slotLabel"] = profile.DisplayTag + " " + oldLabel;
+                if (unit == null || unit.unitFields == null)
+                    continue;
+
+                string raw;
+                if (!unit.unitFields.TryGetValue("carrierSpawns", out raw) || string.IsNullOrEmpty(raw))
+                    continue;
+
+                string updated = AppendCarrierSpawnAlts(raw, addedAltsByUnitId);
+                if (!string.Equals(updated, raw, StringComparison.Ordinal))
+                {
+                    unit.unitFields["carrierSpawns"] = updated;
+                    updatedCount++;
+                }
             }
+            return updatedCount;
+        }
+
+        private static List<Dictionary<string, string>> CollectExistingAltFields(UnitSpawner spawner)
+        {
+            if (spawner == null || spawner.alternateSpawns == null || spawner.alternateSpawns.Count == 0)
+                return null;
+
+            var list = new List<Dictionary<string, string>>(spawner.alternateSpawns.Count);
+            for (int i = 0; i < spawner.alternateSpawns.Count; i++)
+            {
+                var alt = spawner.alternateSpawns[i];
+                if (alt != null && alt.unitFields != null)
+                    list.Add(alt.unitFields);
+            }
+            return list;
+        }
+
+        private static bool HasAdapterAlternates(UnitSpawner spawner)
+        {
+            if (spawner == null || spawner.alternateSpawns == null)
+                return false;
+
+            for (int i = 0; i < spawner.alternateSpawns.Count; i++)
+            {
+                var alt = spawner.alternateSpawns[i];
+                if (alt != null && GetAddedProfile(alt.unitFields) != null)
+                    return true;
+            }
+            return false;
+        }
+
+        private static AircraftProfile GetAddedProfile(Dictionary<string, string> fields)
+        {
+            AircraftProfile profile;
+            if (fields != null && addedAltFields != null && addedAltFields.TryGetValue(fields, out profile) &&
+                string.Equals(GetVehicleField(fields), profile.VehicleName, StringComparison.OrdinalIgnoreCase))
+                return profile;
+            return null;
+        }
+
+        private static bool IsTruthyField(Dictionary<string, string> fields, string key)
+        {
+            string val;
+            return fields != null &&
+                   fields.TryGetValue(key, out val) &&
+                   string.Equals(val != null ? val.Trim() : "", "True", StringComparison.OrdinalIgnoreCase);
         }
 
         private static string GetVehicleField(Dictionary<string, string> fields)
@@ -413,11 +425,11 @@ namespace CustomAircraftAdapter
         {
             try
             {
-                MultiplayerSlotAdapter.EnforceUnrestrictedEquipmentAndGroupFlights(__instance);
+                MultiplayerSlotAdapter.EnforceUnrestrictedEquipment(__instance);
             }
             catch (Exception ex)
             {
-                Main.LogError("Error in EnforceUnrestrictedEquipmentAndGroupFlights: " + ex);
+                Main.LogError("Error in EnforceUnrestrictedEquipment: " + ex);
             }
         }
     }
@@ -430,7 +442,7 @@ namespace CustomAircraftAdapter
             try
             {
                 LegacyAircraftFix.RepairAllLoadedExternalVehicles();
-                MultiplayerSlotAdapter.EnforceUnrestrictedEquipmentAndGroupFlights();
+                MultiplayerSlotAdapter.EnforceUnrestrictedEquipment();
             }
             catch (Exception ex)
             {
