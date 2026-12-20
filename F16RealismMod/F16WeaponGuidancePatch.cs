@@ -27,13 +27,33 @@ namespace F16RealismMod
     /// </summary>
     internal static class F16WeaponGuidanceLogic
     {
-        internal const float LjdamMaxSeekerRangeMeters = 12000f;
-        internal const float LjdamMaxSeekerHalfConeDeg = 42f;
-        internal const float AargmMmwMaxRangeMeters = 14000f;
-        internal const float AargmMmwHalfConeDeg = 38f;
-        internal const float StormBreakerMmwMaxRangeMeters = 14000f;
-        internal const float StormBreakerMmwHalfConeDeg = 42f;
+        internal const float LjdamMaxSeekerRangeMeters = 18000f;
+        internal const float LjdamMaxSeekerHalfConeDeg = 70f;
+        internal const float AargmMmwMaxRangeMeters = 16000f;
+        internal const float AargmMmwHalfConeDeg = 45f;
+        internal const float StormBreakerMmwMaxRangeMeters = 18000f;
+        internal const float StormBreakerMmwHalfConeDeg = 70f;
         internal const float StormBreakerMmwBasketRadiusMeters = 1500f;
+        internal const float LosTargetHitToleranceMeters = 6f;
+
+        /// <summary>
+        /// Pure-managed line-of-sight evaluation mirroring VTOL VR's Missile.CheckCanSeePoint
+        /// and TargetManager.CheckTargetVisibility: a raycast hit on Layer 0 (Default) within
+        /// 6 m of the aimpoint or on the target actor's own collider (e.g. ship hull, tent,
+        /// vehicle, or terrain surface directly under the laser spot) is clear LOS, not occlusion.
+        /// </summary>
+        internal static bool IsLinecastClearOfTerrain(
+            bool hitAnything,
+            Vector3 hitPoint,
+            Vector3 targetPos,
+            bool hitBelongsToTargetActor)
+        {
+            if (!hitAnything)
+                return true;
+            if (hitBelongsToTargetActor)
+                return true;
+            return (hitPoint - targetPos).sqrMagnitude <= LosTargetHitToleranceMeters * LosTargetHitToleranceMeters;
+        }
 
         internal static Gbu53GuidanceMode NextStormBreakerMode(Gbu53GuidanceMode current)
         {
@@ -68,9 +88,22 @@ namespace F16RealismMod
             }
         }
 
+        internal static string GetStormBreakerHudSublabel(Gbu53GuidanceMode mode)
+        {
+            switch (mode)
+            {
+                case Gbu53GuidanceMode.Gps: return "SDB II\nGPS";
+                case Gbu53GuidanceMode.Mmw: return "SDB II\nMMW";
+                case Gbu53GuidanceMode.Laser: return "SDB II\nLASER";
+                default: return "SDB II\nDUMB";
+            }
+        }
+
         internal static bool IsStormBreakerSurfaceRole(Actor.Roles role)
         {
-            return role == Actor.Roles.Ground || role == Actor.Roles.GroundArmor || role == Actor.Roles.Ship;
+            // Accept Ground, GroundArmor, Ship, and static ground structures/tents (Roles.None)
+            // while excluding airborne targets and missiles.
+            return role != Actor.Roles.Air && role != Actor.Roles.Missile;
         }
 
         internal static bool IsStormBreakerMmwTargetInEnvelope(
@@ -149,6 +182,50 @@ namespace F16RealismMod
     {
         private static readonly HashSet<MissileLauncher> SubscribedLjdam = new HashSet<MissileLauncher>();
         private static readonly HashSet<MissileLauncher> SubscribedAargm = new HashSet<MissileLauncher>();
+        private static readonly Dictionary<Missile, ITerminalGuidanceOverride> ActiveOverrides =
+            new Dictionary<Missile, ITerminalGuidanceOverride>();
+
+        internal static void RegisterOverride(Missile m, ITerminalGuidanceOverride seeker)
+        {
+            if (m != null && seeker != null)
+                ActiveOverrides[m] = seeker;
+        }
+
+        internal static void UnregisterOverride(Missile m)
+        {
+            if (m != null)
+                ActiveOverrides.Remove(m);
+        }
+
+        internal static bool HasClearLineOfSight(Vector3 fromPos, Vector3 targetPos, Actor targetActor)
+        {
+            RaycastHit hit;
+            bool hitAny = Physics.Linecast(fromPos, targetPos, out hit, 1, QueryTriggerInteraction.Ignore);
+            bool hitTarget = false;
+            if (hitAny && targetActor != null && hit.collider != null)
+            {
+                Actor hitActor = hit.collider.GetComponentInParent<Actor>();
+                hitTarget = hitActor == targetActor;
+            }
+            return F16WeaponGuidanceLogic.IsLinecastClearOfTerrain(hitAny, hit.point, targetPos, hitTarget);
+        }
+
+        internal static void ApplyTerminalGuidanceOverride(Missile m)
+        {
+            if (m == null || ActiveOverrides.Count == 0)
+                return;
+            ITerminalGuidanceOverride seeker;
+            if (!ActiveOverrides.TryGetValue(m, out seeker) || seeker == null || !seeker.HasTerminalOverride)
+                return;
+
+            m.QS_SetTargetData(seeker.OverrideTargetPos, seeker.OverrideTargetVel);
+            if (seeker.ImmuneToGpsJam && m.actor != null && m.actor.gpsUnit != null)
+            {
+                // Laser (SAL) and active Ka-band MMW seekers guide on relative line-of-sight
+                // independent of GPS; keep GlideBombGuidance's own-position read uncorrupted.
+                m.actor.gpsUnit.SetINSPosition(m.transform.position);
+            }
+        }
 
         private static readonly HashSet<string> LjdamNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -192,9 +269,12 @@ namespace F16RealismMod
         private static readonly FieldInfo HudCrossRangeLblField = AccessTools.Field(typeof(HUDGPSBombTargeter), "crossRangeLabel");
         private static readonly FieldInfo HudMeasurementsField = AccessTools.Field(typeof(HUDGPSBombTargeter), "measurements");
         private static readonly FieldInfo HudDisabledIconsField = AccessTools.Field(typeof(HUDGPSBombTargeter), "hasDisabledIcons");
+        private static readonly FieldInfo HudWeaponSubLabelField = AccessTools.Field(typeof(HUDWeaponInfo), "subLabelText");
 
         public static void Cleanup()
         {
+            ActiveOverrides.Clear();
+
             foreach (var ml in SubscribedLjdam)
                 if (ml != null) ml.OnLoadMissile -= AttachLjdam;
             SubscribedLjdam.Clear();
@@ -276,26 +356,27 @@ namespace F16RealismMod
         {
             if (!IsStormBreakerRack(rack)) return true;
 
+            // Advance ONLY this rack by one step: WeaponManager.WeaponFunctionButton already loops
+            // over every equipped rack with matching shortName and invokes PressFunction() on each.
+            // Syncing siblings here caused double/quadruple stepping when 2 or 4 racks were mounted.
             Gbu53GuidanceMode next = F16WeaponGuidanceLogic.NextStormBreakerMode(GetStormBreakerMode(rack));
             SyncStormBreakerModeOnRack(rack, next);
 
-            // Keep all paired GBU-53 racks on the aircraft synchronized
-            WeaponManager wm = rack.weaponManager;
-            if (wm != null)
-            {
-                int count = wm.equipCount;
-                for (int i = 0; i < count; i++)
-                {
-                    HPEquipLaserBombRack other = wm.GetEquip(i) as HPEquipLaserBombRack;
-                    if (other != null && other != rack && IsStormBreakerRack(other))
-                        SyncStormBreakerModeOnRack(other, next);
-                }
-                if (rack.itemActivated)
-                    wm.RefreshWeapon();
-            }
+            if (rack.itemActivated && rack.weaponManager != null)
+                rack.weaponManager.RefreshWeapon();
 
             result = F16WeaponGuidanceLogic.GetStormBreakerModeLabel(next);
             return false;
+        }
+
+        internal static void UpdateStormBreakerHudSublabel(HUDWeaponInfo hudInfo, HPEquippable weapon)
+        {
+            if (hudInfo == null || HudWeaponSubLabelField == null) return;
+            HPEquipLaserBombRack rack = weapon as HPEquipLaserBombRack;
+            if (rack == null || !IsStormBreakerRack(rack)) return;
+            Text subLbl = HudWeaponSubLabelField.GetValue(hudInfo) as Text;
+            if (subLbl != null)
+                subLbl.text = F16WeaponGuidanceLogic.GetStormBreakerHudSublabel(GetStormBreakerMode(rack));
         }
 
         internal static bool TryResolveStormBreakerTarget(
@@ -325,30 +406,61 @@ namespace F16RealismMod
 
             if (mode == Gbu53GuidanceMode.Mmw)
             {
-                // 1. TSD-designated surface/naval actor (live network/datalink target)
+                // 1. TSD-designated surface/naval/static actor (takes precedence over TGP)
                 if (wm.tsc != null)
                 {
-                    Actor sel = wm.tsc.GetCurrentSelectionActor();
-                    if (sel != null && sel.alive && F16WeaponGuidanceLogic.IsStormBreakerSurfaceRole(sel.role))
+                    var selInfo = wm.tsc.GetCurrentSelectionActorInfo();
+                    if (selInfo != null && selInfo.actor != null && selInfo.actor.alive)
                     {
-                        targetActor = sel;
-                        targetPos = sel.position;
-                        return true;
+                        Actor.Roles selRole = selInfo.actor.finalCombatRole != Actor.Roles.None
+                            ? selInfo.actor.finalCombatRole
+                            : selInfo.actor.role;
+                        if (F16WeaponGuidanceLogic.IsStormBreakerSurfaceRole(selRole))
+                        {
+                            targetActor = selInfo.actor;
+                            targetPos = selInfo.actor.position;
+                            return true;
+                        }
                     }
                 }
 
-                // 2. Ownship Sniper XR TGP lock on surface/naval target or ground point
+                // 2. APG-83 GND SAR locked surface/naval/static actor
+                if (wm.actor != null)
+                {
+                    MFDRadarUI rdrUi = wm.actor.GetComponentInChildren<MFDRadarUI>(true);
+                    if (rdrUi != null && rdrUi.currentLockedActor != null && rdrUi.currentLockedActor.alive)
+                    {
+                        Actor locked = rdrUi.currentLockedActor;
+                        Actor.Roles lockedRole = locked.finalCombatRole != Actor.Roles.None
+                            ? locked.finalCombatRole
+                            : locked.role;
+                        if (F16WeaponGuidanceLogic.IsStormBreakerSurfaceRole(lockedRole))
+                        {
+                            targetActor = locked;
+                            targetPos = locked.position;
+                            return true;
+                        }
+                    }
+                }
+
+                // 3. Ownship Sniper XR TGP lock on surface/naval target or ground point
                 OpticalTargeter tgp = wm.opticalTargeter;
                 if (tgp != null && tgp.powered && tgp.locked && !tgp.lockedSky && tgp.lockTransform != null)
                 {
                     Actor tgpActor = tgp.lockedActor;
-                    if (tgpActor != null && tgpActor.alive && F16WeaponGuidanceLogic.IsStormBreakerSurfaceRole(tgpActor.role))
-                        targetActor = tgpActor;
+                    if (tgpActor != null && tgpActor.alive)
+                    {
+                        Actor.Roles tgpRole = tgpActor.finalCombatRole != Actor.Roles.None
+                            ? tgpActor.finalCombatRole
+                            : tgpActor.role;
+                        if (F16WeaponGuidanceLogic.IsStormBreakerSurfaceRole(tgpRole))
+                            targetActor = tgpActor;
+                    }
                     targetPos = tgpActor != null ? tgpActor.position : tgp.lockTransform.position;
                     return true;
                 }
 
-                // 3. Active GPS waypoint as the Ka-band MMW search basket center
+                // 4. Active GPS waypoint as the Ka-band MMW search basket center
                 if (wm.gpsSystem != null && wm.gpsSystem.hasTarget
                     && wm.gpsSystem.currentGroup != null && wm.gpsSystem.currentGroup.currentTarget != null)
                 {
@@ -359,6 +471,39 @@ namespace F16RealismMod
             }
 
             return false;
+        }
+
+        private static bool ComputeAndStoreStormBreakerImpact(
+            HPEquipLaserBombRack rack,
+            bool hasTarget,
+            Vector3 targetPos,
+            out Vector3 impact,
+            out float tti)
+        {
+            impact = Vector3.zero;
+            tti = -1f;
+            WeaponManager wm = rack != null ? rack.weaponManager : null;
+            if (wm == null || wm.vesselRB == null || rack.ml == null) return false;
+
+            Vector3 initPos = wm.transform.position;
+            Vector3 initVel = wm.vesselRB.velocity;
+            Missile next = rack.ml.GetNextMissile();
+            if (next != null)
+                initVel += next.decoupleSpeed * next.decoupleDirection;
+
+            float dragArea = LaserDragAreaField != null ? (float)LaserDragAreaField.GetValue(rack) : 0.05f;
+            float bombMass = LaserBombMassField != null ? (float)LaserBombMassField.GetValue(rack) : 0.11f;
+            Vector3 wind = wm.windMaster != null ? wm.windMaster.wind : Vector3.zero;
+
+            impact = HPEquipBombRack.GetBombImpactPoint(
+                out tti, rack.ml, 0.2f, 60f, dragArea, bombMass,
+                hasTarget, targetPos, initPos, initVel, wind, false);
+
+            if (LaserImpactPointField != null)
+                LaserImpactPointField.SetValue(rack, new FixedPoint(impact));
+            if (LaserTimeToImpactField != null)
+                LaserTimeToImpactField.SetValue(rack, tti);
+            return true;
         }
 
         internal static bool HandleStormBreakerHasTarget(HPEquipLaserBombRack rack, ref bool result)
@@ -386,33 +531,15 @@ namespace F16RealismMod
             Gbu53GuidanceMode mode = GetStormBreakerMode(rack);
             if (mode != Gbu53GuidanceMode.Gps && mode != Gbu53GuidanceMode.Mmw) return true;
 
-            WeaponManager wm = rack.weaponManager;
-            if (wm == null || wm.vesselRB == null || rack.ml == null) return true;
-
             Vector3 targetPos;
             Actor targetActor;
             GPSTarget gps;
             bool hasTarget = TryResolveStormBreakerTarget(rack, mode, out targetPos, out targetActor, out gps);
 
-            Vector3 initPos = wm.transform.position;
-            Vector3 initVel = wm.vesselRB.velocity;
-            Missile next = rack.ml.GetNextMissile();
-            if (next != null)
-                initVel += next.decoupleSpeed * next.decoupleDirection;
-
-            float dragArea = LaserDragAreaField != null ? (float)LaserDragAreaField.GetValue(rack) : 0.05f;
-            float bombMass = LaserBombMassField != null ? (float)LaserBombMassField.GetValue(rack) : 0.11f;
-            Vector3 wind = wm.windMaster != null ? wm.windMaster.wind : Vector3.zero;
-
+            Vector3 impact;
             float tti;
-            Vector3 impact = HPEquipBombRack.GetBombImpactPoint(
-                out tti, rack.ml, 0.2f, 60f, dragArea, bombMass,
-                hasTarget, targetPos, initPos, initVel, wind, false);
-
-            if (LaserImpactPointField != null)
-                LaserImpactPointField.SetValue(rack, new FixedPoint(impact));
-            if (LaserTimeToImpactField != null)
-                LaserTimeToImpactField.SetValue(rack, tti);
+            if (!ComputeAndStoreStormBreakerImpact(rack, hasTarget, targetPos, out impact, out tti))
+                return true;
 
             result = impact;
             return false;
@@ -452,18 +579,18 @@ namespace F16RealismMod
                 return false;
             }
 
-            float tti = LaserTimeToImpactField != null ? (float)LaserTimeToImpactField.GetValue(rack) : 1f;
-            if (tti < 0f)
+            // Always compute a fresh ballistic impact point for targetPos so launch authority
+            // never stalls on a stale (0,0,0) _impactPoint prior to HUDGPSBombTargeter.LateUpdate.
+            Vector3 impact;
+            float tti;
+            if (!ComputeAndStoreStormBreakerImpact(rack, true, targetPos, out impact, out tti) || tti < 0f)
             {
                 result = false;
                 return false;
             }
 
-            FixedPoint impactFp = LaserImpactPointField != null
-                ? (FixedPoint)LaserImpactPointField.GetValue(rack)
-                : new FixedPoint(rack.GetImpactPoint());
             float deployRadius = rack.GetDeployRadius(targetPos);
-            result = (impactFp.point - targetPos).sqrMagnitude < deployRadius * deployRadius;
+            result = (impact - targetPos).sqrMagnitude < deployRadius * deployRadius;
             return false;
         }
 
@@ -688,67 +815,67 @@ namespace F16RealismMod
         }
     }
 
-    /// <summary>
-    /// Dual-mode GPS + Laser terminal guidance controller for GBU-54 LJDAM bombs.
-    /// Keeps native GPS guidance intact until an active laser designation (ownship Sniper XR
-    /// or allied buddy laser) is seen within the bomb's terminal seeker cone, then updates the
-    /// live target point smoothly so LJDAM tracks moving vehicles.
-    /// </summary>
-    internal sealed class Gbu54LjdamSeeker : MonoBehaviour
+    internal interface ITerminalGuidanceOverride
     {
-        private static readonly System.Reflection.FieldInfo LaserPointsField =
+        bool HasTerminalOverride { get; }
+        Vector3 OverrideTargetPos { get; }
+        Vector3 OverrideTargetVel { get; }
+        bool ImmuneToGpsJam { get; }
+    }
+
+    internal static class LaserSpotHelper
+    {
+        private static readonly FieldInfo LaserPointsField =
             AccessTools.Field(typeof(TargetManager), "laserPoints");
 
-        private Missile missile;
-        private float nextScanTime;
-        private const float ScanIntervalSec = 0.08f;
-
-        private void Awake()
+        internal static bool TryFindBestLaserSpot(
+            Actor launcher,
+            Vector3 bombPos,
+            Vector3 bombFwd,
+            float maxRangeMeters,
+            float maxHalfConeDeg,
+            out Vector3 spotPos,
+            out Vector3 spotVel)
         {
-            missile = GetComponent<Missile>();
-        }
-
-        private void FixedUpdate()
-        {
-            if (missile == null || !missile.fired || !missile.isLocal)
-                return;
-            if (Time.time < nextScanTime)
-                return;
-            nextScanTime = Time.time + ScanIntervalSec;
-
-            Vector3 bombPos = missile.transform.position;
-            Vector3 bombFwd = missile.rb != null && missile.rb.velocity.sqrMagnitude > 25f
-                ? missile.rb.velocity.normalized
-                : missile.transform.forward;
-
-            Vector3 bestSpot = Vector3.zero;
-            Vector3 bestVel = Vector3.zero;
+            spotPos = Vector3.zero;
+            spotVel = Vector3.zero;
             float bestDistSqr = float.PositiveInfinity;
             bool found = false;
 
-            // 1. Check ownship OpticalTargeter active laser designation first
-            Actor launcher = missile.launchedByActor;
+            // 1. Ownship Sniper XR / OpticalTargeter live laser designation
             if (launcher != null && launcher.weaponManager != null && launcher.weaponManager.opticalTargeter != null)
             {
                 OpticalTargeter tgp = launcher.weaponManager.opticalTargeter;
                 if (tgp.powered && tgp.locked && !tgp.lockedSky && !tgp.laserOccluded)
                 {
-                    Vector3 spot = tgp.visibleLaser ? tgp.visibleLaserPoint.point : tgp.lockTransform.position;
-                    if (F16WeaponGuidanceLogic.IsLaserSpotInLjdamEnvelope(
-                            bombPos, bombFwd, spot,
-                            F16WeaponGuidanceLogic.LjdamMaxSeekerRangeMeters,
-                            F16WeaponGuidanceLogic.LjdamMaxSeekerHalfConeDeg) &&
-                        !Physics.Linecast(bombPos, spot, 1, QueryTriggerInteraction.Ignore))
+                    Vector3 spot;
+                    if (!tgp.GetLaserPoint(out spot))
                     {
-                        bestSpot = spot;
-                        bestVel = tgp.lockedActor != null ? tgp.lockedActor.velocity : tgp.targetVelocity;
+                        if (tgp.visibleLaser)
+                            spot = tgp.visibleLaserPoint.point;
+                        else if (tgp.lockTransform != null)
+                            spot = tgp.lockTransform.position;
+                        else
+                            spot = Vector3.zero;
+                    }
+
+                    Actor lockedActor = tgp.lockedActor;
+                    if (spot != Vector3.zero &&
+                        F16WeaponGuidanceLogic.IsLaserSpotInLjdamEnvelope(bombPos, bombFwd, spot, maxRangeMeters, maxHalfConeDeg) &&
+                        F16WeaponGuidancePatch.HasClearLineOfSight(bombPos, spot, lockedActor))
+                    {
+                        spotPos = spot;
+                        if (lockedActor != null && lockedActor.alive)
+                            spotVel = lockedActor.velocity;
+                        else
+                            spotVel = tgp.targetVelocity;
                         bestDistSqr = (spot - bombPos).sqrMagnitude;
                         found = true;
                     }
                 }
             }
 
-            // 2. Also support allied buddy-lase points registered in TargetManager.laserPoints
+            // 2. Allied buddy-lase points registered in TargetManager.laserPoints
             TargetManager tm = TargetManager.instance;
             var laserPoints = (tm != null && LaserPointsField != null)
                 ? LaserPointsField.GetValue(tm) as List<TargetManager.LaserPoint>
@@ -762,28 +889,100 @@ namespace F16RealismMod
                     Vector3 spot = lp.position.point;
                     float dSqr = (spot - bombPos).sqrMagnitude;
                     if (dSqr >= bestDistSqr) continue;
-                    if (F16WeaponGuidanceLogic.IsLaserSpotInLjdamEnvelope(
-                            bombPos, bombFwd, spot,
-                            F16WeaponGuidanceLogic.LjdamMaxSeekerRangeMeters,
-                            F16WeaponGuidanceLogic.LjdamMaxSeekerHalfConeDeg) &&
-                        !Physics.Linecast(bombPos, spot, 1, QueryTriggerInteraction.Ignore))
+                    if (F16WeaponGuidanceLogic.IsLaserSpotInLjdamEnvelope(bombPos, bombFwd, spot, maxRangeMeters, maxHalfConeDeg) &&
+                        F16WeaponGuidancePatch.HasClearLineOfSight(bombPos, spot, null))
                     {
-                        bestSpot = spot;
-                        bestVel = lp.velocity;
+                        spotPos = spot;
+                        spotVel = lp.velocity;
                         bestDistSqr = dSqr;
                         found = true;
                     }
                 }
             }
 
-            if (found)
+            return found;
+        }
+    }
+
+    /// <summary>
+    /// Dual-mode GPS + Laser terminal guidance controller for GBU-54 LJDAM bombs.
+    /// Keeps native GPS guidance intact until an active laser designation (ownship Sniper XR
+    /// or allied buddy laser) is seen within the bomb's wide terminal seeker cone, then injects
+    /// exact (position, velocity) into Missile.UpdateTargetData every physics tick so LJDAM
+    /// tracks moving vehicles/ships and resists GPS jamming cleanly.
+    /// </summary>
+    internal sealed class Gbu54LjdamSeeker : MonoBehaviour, ITerminalGuidanceOverride
+    {
+        private Missile missile;
+        private bool registered;
+        private bool loggedLock;
+        private float nextGpsMemoryTime;
+
+        public bool HasTerminalOverride { get; private set; }
+        public Vector3 OverrideTargetPos { get; private set; }
+        public Vector3 OverrideTargetVel { get; private set; }
+        public bool ImmuneToGpsJam { get { return true; } }
+
+        private void Awake()
+        {
+            missile = GetComponent<Missile>();
+        }
+
+        private void OnDestroy()
+        {
+            if (registered && missile != null)
+                F16WeaponGuidancePatch.UnregisterOverride(missile);
+        }
+
+        private void FixedUpdate()
+        {
+            if (missile == null || !missile.fired || !missile.isLocal)
+                return;
+
+            if (!registered)
             {
-                Vector3 leadPos = F16WeaponGuidanceLogic.ComputeLeadInterceptPoint(
+                registered = true;
+                F16WeaponGuidancePatch.RegisterOverride(missile, this);
+            }
+
+            Vector3 bombPos = missile.transform.position;
+            Vector3 bombFwd = missile.rb != null && missile.rb.velocity.sqrMagnitude > 25f
+                ? missile.rb.velocity.normalized
+                : missile.transform.forward;
+
+            Vector3 spot;
+            Vector3 vel;
+            if (LaserSpotHelper.TryFindBestLaserSpot(
+                    missile.launchedByActor,
                     bombPos,
-                    missile.rb != null ? missile.rb.velocity : bombFwd * 250f,
-                    bestSpot,
-                    bestVel);
-                missile.SetGPSTarget(new GPSTarget(leadPos, "LJDAM", 1));
+                    bombFwd,
+                    F16WeaponGuidanceLogic.LjdamMaxSeekerRangeMeters,
+                    F16WeaponGuidanceLogic.LjdamMaxSeekerHalfConeDeg,
+                    out spot,
+                    out vel))
+            {
+                HasTerminalOverride = true;
+                OverrideTargetPos = spot;
+                OverrideTargetVel = vel;
+
+                if (!loggedLock)
+                {
+                    loggedLock = true;
+                    Main.Log("GBU-54 LJDAM acquired terminal SAL laser lock (dist=" +
+                             Mathf.RoundToInt((spot - bombPos).magnitude) + "m, tgtSpd=" +
+                             vel.magnitude.ToString("0.0") + "m/s).");
+                }
+
+                // Periodically refresh GPS fallback memory in case laser is lost later
+                if (Time.time >= nextGpsMemoryTime)
+                {
+                    nextGpsMemoryTime = Time.time + 0.5f;
+                    missile.SetGPSTarget(new GPSTarget(spot, "LJDAM", 1));
+                }
+            }
+            else
+            {
+                HasTerminalOverride = false;
             }
         }
     }
@@ -791,9 +990,10 @@ namespace F16RealismMod
     /// <summary>
     /// Active millimeter-wave (MMW) terminal seeker fallback for AGM-88E AARGM.
     /// When the targeted SAM radar shuts down emission to defeat passive ARM homing,
-    /// AARGM's Ka-band MMW seeker acquires the vehicle within 14 km and guides to impact.
+    /// AARGM's Ka-band MMW seeker acquires the vehicle within 16 km and overrides
+    /// Missile.UpdateTargetData cleanly every physics tick.
     /// </summary>
-    internal sealed class Agm88EAargmSeeker : MonoBehaviour
+    internal sealed class Agm88EAargmSeeker : MonoBehaviour, ITerminalGuidanceOverride
     {
         private static readonly System.Reflection.FieldInfo AntiRadTargetField =
             AccessTools.Field(typeof(Missile), "antiRadTargetActor");
@@ -802,35 +1002,54 @@ namespace F16RealismMod
 
         private Missile missile;
         private Actor trackedActor;
-        private float nextTickTime;
-        private const float TickIntervalSec = 0.10f;
+        private bool registered;
+        private bool loggedLock;
+
+        public bool HasTerminalOverride { get; private set; }
+        public Vector3 OverrideTargetPos { get; private set; }
+        public Vector3 OverrideTargetVel { get; private set; }
+        public bool ImmuneToGpsJam { get { return true; } }
 
         private void Awake()
         {
             missile = GetComponent<Missile>();
         }
 
+        private void OnDestroy()
+        {
+            if (registered && missile != null)
+                F16WeaponGuidancePatch.UnregisterOverride(missile);
+        }
+
         private void FixedUpdate()
         {
             if (missile == null || !missile.fired || !missile.isLocal)
                 return;
-            if (Time.time < nextTickTime)
-                return;
-            nextTickTime = Time.time + TickIntervalSec;
+
+            if (!registered)
+            {
+                registered = true;
+                F16WeaponGuidancePatch.RegisterOverride(missile, this);
+            }
 
             if (trackedActor == null && AntiRadTargetField != null)
-            {
                 trackedActor = AntiRadTargetField.GetValue(missile) as Actor;
-            }
+
             if (trackedActor == null || !trackedActor.alive)
+            {
+                HasTerminalOverride = false;
                 return;
+            }
 
             Vector3 mPos = missile.transform.position;
             Vector3 tPos = trackedActor.position;
             Vector3 toTgt = tPos - mPos;
             float dist = toTgt.magnitude;
             if (dist < 15f || dist > F16WeaponGuidanceLogic.AargmMmwMaxRangeMeters)
+            {
+                HasTerminalOverride = false;
                 return;
+            }
 
             Vector3 fwd = missile.rb != null && missile.rb.velocity.sqrMagnitude > 25f
                 ? missile.rb.velocity.normalized
@@ -839,27 +1058,37 @@ namespace F16RealismMod
             float lastUpdate = LastAntiRadTimeField != null ? (float)LastAntiRadTimeField.GetValue(missile) : 0f;
             float age = Time.time - lastUpdate;
 
-            bool hasLos = !Physics.Linecast(mPos, tPos + Vector3.up * 2f, 1, QueryTriggerInteraction.Ignore);
+            bool hasLos = F16WeaponGuidancePatch.HasClearLineOfSight(mPos, tPos + Vector3.up * 2f, trackedActor);
             if (F16WeaponGuidanceLogic.ShouldAargmUseMmwTerminal(dist, offAngle, age, hasLos))
             {
-                missile.QS_SetTargetData(tPos, trackedActor.velocity);
+                HasTerminalOverride = true;
+                OverrideTargetPos = tPos;
+                OverrideTargetVel = trackedActor.velocity;
+                if (!loggedLock)
+                {
+                    loggedLock = true;
+                    Main.Log("AGM-88E AARGM acquired Ka-band MMW terminal lock on " + trackedActor.actorName +
+                             " (dist=" + Mathf.RoundToInt(dist) + "m).");
+                }
+            }
+            else
+            {
+                HasTerminalOverride = false;
             }
         }
     }
 
     /// <summary>
     /// Tri-mode terminal seeker for GBU-53/B StormBreaker (SDB II) when launched in MMW mode:
-    /// 1. Laser override (ownship Sniper XR or buddy lase inside 12 km / +/-42 deg terminal cone).
-    /// 2. Active Ka-band MMW terminal lock-on (14 km / +/-42 deg, clear terrain LOS) to the
+    /// 1. Laser override (ownship Sniper XR or buddy lase inside 18 km / +/-70 deg terminal cone).
+    /// 2. Active Ka-band MMW terminal lock-on (18 km / +/-70 deg, target-aware LOS) to the
     ///    designated surface/naval vehicle or autonomous target acquisition inside a 1.5 km basket.
     /// 3. Link-16 network midcourse updates for a TSD/TGP-designated moving target prior to terminal range.
-    /// 4. Falls back cleanly to GPS/INS basket impact on static structures if no vehicles are present.
+    /// 4. Injects exact (pos, vel) into Missile.UpdateTargetData every physics tick so GlideBombGuidance
+    ///    tracks moving ships/convoys smoothly and resists GPS jamming cleanly.
     /// </summary>
-    internal sealed class Gbu53StormBreakerSeeker : MonoBehaviour
+    internal sealed class Gbu53StormBreakerSeeker : MonoBehaviour, ITerminalGuidanceOverride
     {
-        private static readonly FieldInfo LaserPointsField =
-            AccessTools.Field(typeof(TargetManager), "laserPoints");
-
         private Missile missile;
         private Gbu53GuidanceMode mode = Gbu53GuidanceMode.Gps;
         private Vector3 basketPos;
@@ -867,14 +1096,28 @@ namespace F16RealismMod
         private Actor lockedMmwActor;
         private Teams launcherTeam = Teams.Allied;
         private Actor launcherActor;
-        private float nextScanTime;
+        private bool registered;
+        private bool loggedLock;
+        private float nextBasketScanTime;
         private float nextMidcourseTime;
-        private const float ScanIntervalSec = 0.08f;
-        private const float MidcourseIntervalSec = 1.0f;
+        private float nextGpsMemoryTime;
+        private const float BasketScanIntervalSec = 0.12f;
+        private const float MidcourseIntervalSec = 0.5f;
+
+        public bool HasTerminalOverride { get; private set; }
+        public Vector3 OverrideTargetPos { get; private set; }
+        public Vector3 OverrideTargetVel { get; private set; }
+        public bool ImmuneToGpsJam { get; private set; }
 
         private void Awake()
         {
             missile = GetComponent<Missile>();
+        }
+
+        private void OnDestroy()
+        {
+            if (registered && missile != null)
+                F16WeaponGuidancePatch.UnregisterOverride(missile);
         }
 
         public void Configure(
@@ -892,13 +1135,23 @@ namespace F16RealismMod
             launcherActor = launcher;
         }
 
+        private static bool IsSurfaceActor(Actor a)
+        {
+            if (a == null || !a.alive) return false;
+            Actor.Roles role = a.finalCombatRole != Actor.Roles.None ? a.finalCombatRole : a.role;
+            return F16WeaponGuidanceLogic.IsStormBreakerSurfaceRole(role);
+        }
+
         private void FixedUpdate()
         {
             if (mode != Gbu53GuidanceMode.Mmw || missile == null || !missile.fired || !missile.isLocal)
                 return;
-            if (Time.time < nextScanTime)
-                return;
-            nextScanTime = Time.time + ScanIntervalSec;
+
+            if (!registered)
+            {
+                registered = true;
+                F16WeaponGuidancePatch.RegisterOverride(missile, this);
+            }
 
             Vector3 bombPos = missile.transform.position;
             Vector3 bombVel = missile.rb != null && missile.rb.velocity.sqrMagnitude > 25f
@@ -909,15 +1162,32 @@ namespace F16RealismMod
             // 1. Tri-mode SAL laser override (ownship Sniper XR or allied buddy laser)
             Vector3 laserSpot;
             Vector3 laserVel;
-            if (TryFindLaserOverride(bombPos, bombFwd, out laserSpot, out laserVel))
+            if (LaserSpotHelper.TryFindBestLaserSpot(
+                    launcherActor ?? missile.launchedByActor,
+                    bombPos,
+                    bombFwd,
+                    F16WeaponGuidanceLogic.LjdamMaxSeekerRangeMeters,
+                    F16WeaponGuidanceLogic.LjdamMaxSeekerHalfConeDeg,
+                    out laserSpot,
+                    out laserVel))
             {
-                Vector3 leadLaser = F16WeaponGuidanceLogic.ComputeLeadInterceptPoint(bombPos, bombVel, laserSpot, laserVel);
-                missile.SetGPSTarget(new GPSTarget(leadLaser, "SDB2-SAL", 1));
+                basketPos = laserSpot;
+                HasTerminalOverride = true;
+                OverrideTargetPos = laserSpot;
+                OverrideTargetVel = laserVel;
+                ImmuneToGpsJam = true;
+                RefreshFallbackMemory(laserSpot, "SDB2-SAL");
+                if (!loggedLock)
+                {
+                    loggedLock = true;
+                    Main.Log("GBU-53/B StormBreaker acquired SAL laser override (dist=" +
+                             Mathf.RoundToInt((laserSpot - bombPos).magnitude) + "m).");
+                }
                 return;
             }
 
-            // 2. Active Ka-band MMW terminal seeker (<= 14 km, +/-42 deg, clear terrain LOS)
-            if (lockedMmwActor != null && (!lockedMmwActor.alive || !F16WeaponGuidanceLogic.IsStormBreakerSurfaceRole(lockedMmwActor.role)))
+            // 2. Active Ka-band MMW terminal seeker (<= 18 km, +/-70 deg, target-aware LOS)
+            if (lockedMmwActor != null && !IsSurfaceActor(lockedMmwActor))
                 lockedMmwActor = null;
 
             if (lockedMmwActor != null)
@@ -929,32 +1199,56 @@ namespace F16RealismMod
                     F16WeaponGuidanceLogic.StormBreakerMmwHalfConeDeg,
                     F16WeaponGuidanceLogic.StormBreakerMmwBasketRadiusMeters,
                     requireBasketProximity: false);
-                if (inMmw && !Physics.Linecast(bombPos, tPos + Vector3.up * 2f, 1, QueryTriggerInteraction.Ignore))
+                if (inMmw && F16WeaponGuidancePatch.HasClearLineOfSight(bombPos, tPos + Vector3.up * 2f, lockedMmwActor))
                 {
                     basketPos = tPos;
-                    Vector3 lead = F16WeaponGuidanceLogic.ComputeLeadInterceptPoint(bombPos, bombVel, tPos, lockedMmwActor.velocity);
-                    missile.SetGPSTarget(new GPSTarget(lead, "SDB2-MMW", 1));
+                    HasTerminalOverride = true;
+                    OverrideTargetPos = tPos;
+                    OverrideTargetVel = lockedMmwActor.velocity;
+                    ImmuneToGpsJam = true;
+                    RefreshFallbackMemory(tPos, "SDB2-MMW");
+                    if (!loggedLock)
+                    {
+                        loggedLock = true;
+                        Main.Log("GBU-53/B StormBreaker acquired Ka-band MMW lock on " + lockedMmwActor.actorName +
+                                 " (dist=" + Mathf.RoundToInt((tPos - bombPos).magnitude) + "m, spd=" +
+                                 lockedMmwActor.velocity.magnitude.ToString("0.0") + "m/s).");
+                    }
                     return;
                 }
             }
 
             // 3. Autonomous Ka-band MMW acquisition inside search basket when within terminal range
-            float basketDistSqr = (basketPos - bombPos).sqrMagnitude;
-            float maxRange = F16WeaponGuidanceLogic.StormBreakerMmwMaxRangeMeters;
-            if (basketDistSqr <= (maxRange + F16WeaponGuidanceLogic.StormBreakerMmwBasketRadiusMeters) * (maxRange + F16WeaponGuidanceLogic.StormBreakerMmwBasketRadiusMeters))
+            if (Time.time >= nextBasketScanTime)
             {
-                Actor acquired = ScanBasketForMmwTarget(bombPos, bombFwd);
-                if (acquired != null)
+                nextBasketScanTime = Time.time + BasketScanIntervalSec;
+                float basketDistSqr = (basketPos - bombPos).sqrMagnitude;
+                float scanBound = F16WeaponGuidanceLogic.StormBreakerMmwMaxRangeMeters +
+                                  F16WeaponGuidanceLogic.StormBreakerMmwBasketRadiusMeters;
+                if (basketDistSqr <= scanBound * scanBound)
                 {
-                    lockedMmwActor = acquired;
-                    basketPos = acquired.position;
-                    Vector3 lead = F16WeaponGuidanceLogic.ComputeLeadInterceptPoint(bombPos, bombVel, acquired.position, acquired.velocity);
-                    missile.SetGPSTarget(new GPSTarget(lead, "SDB2-MMW", 1));
-                    return;
+                    Actor acquired = ScanBasketForMmwTarget(bombPos, bombFwd);
+                    if (acquired != null)
+                    {
+                        lockedMmwActor = acquired;
+                        basketPos = acquired.position;
+                        HasTerminalOverride = true;
+                        OverrideTargetPos = acquired.position;
+                        OverrideTargetVel = acquired.velocity;
+                        ImmuneToGpsJam = true;
+                        RefreshFallbackMemory(acquired.position, "SDB2-MMW");
+                        if (!loggedLock)
+                        {
+                            loggedLock = true;
+                            Main.Log("GBU-53/B StormBreaker autonomously acquired MMW target " + acquired.actorName +
+                                     " (dist=" + Mathf.RoundToInt((acquired.position - bombPos).magnitude) + "m).");
+                        }
+                        return;
+                    }
                 }
             }
 
-            // 4. Link-16 network midcourse update while gliding from standoff (> 14 km)
+            // 4. Link-16 network midcourse update while gliding from standoff (> 18 km)
             if (designatedActor != null && designatedActor.alive && Time.time >= nextMidcourseTime)
             {
                 nextMidcourseTime = Time.time + MidcourseIntervalSec;
@@ -962,9 +1256,34 @@ namespace F16RealismMod
                     && launcherActor.weaponManager.tsc != null)
                 {
                     basketPos = designatedActor.position;
-                    Vector3 midLead = F16WeaponGuidanceLogic.ComputeLeadInterceptPoint(bombPos, bombVel, basketPos, designatedActor.velocity);
-                    missile.SetGPSTarget(new GPSTarget(midLead, "SDB2-DL", 1));
+                    HasTerminalOverride = true;
+                    OverrideTargetPos = basketPos;
+                    OverrideTargetVel = designatedActor.velocity;
+                    ImmuneToGpsJam = false;
+                    RefreshFallbackMemory(basketPos, "SDB2-DL");
+                    return;
                 }
+            }
+
+            // Keep Link-16 midcourse coasting between ticks if designated actor is alive, else fall back to GPS basket
+            if (designatedActor != null && designatedActor.alive && HasTerminalOverride && !ImmuneToGpsJam)
+            {
+                OverrideTargetPos = designatedActor.position;
+                OverrideTargetVel = designatedActor.velocity;
+            }
+            else
+            {
+                HasTerminalOverride = false;
+                ImmuneToGpsJam = false;
+            }
+        }
+
+        private void RefreshFallbackMemory(Vector3 pos, string label)
+        {
+            if (Time.time >= nextGpsMemoryTime)
+            {
+                nextGpsMemoryTime = Time.time + 0.5f;
+                missile.SetGPSTarget(new GPSTarget(pos, label, 1));
             }
         }
 
@@ -980,7 +1299,7 @@ namespace F16RealismMod
             {
                 Actor a = actors[i];
                 if (a == null || !a.alive || a.team == launcherTeam) continue;
-                if (!F16WeaponGuidanceLogic.IsStormBreakerSurfaceRole(a.role)) continue;
+                if (!IsSurfaceActor(a)) continue;
 
                 Vector3 aPos = a.position;
                 Vector3 dBasket = aPos - basketPos;
@@ -996,70 +1315,13 @@ namespace F16RealismMod
                         requireBasketProximity: true))
                     continue;
 
-                if (Physics.Linecast(bombPos, aPos + Vector3.up * 2f, 1, QueryTriggerInteraction.Ignore))
+                if (!F16WeaponGuidancePatch.HasClearLineOfSight(bombPos, aPos + Vector3.up * 2f, a))
                     continue;
 
                 best = a;
                 bestBasketDistSqr = bSqr;
             }
             return best;
-        }
-
-        private bool TryFindLaserOverride(Vector3 bombPos, Vector3 bombFwd, out Vector3 spotPos, out Vector3 spotVel)
-        {
-            spotPos = Vector3.zero;
-            spotVel = Vector3.zero;
-            float bestDistSqr = float.PositiveInfinity;
-            bool found = false;
-
-            Actor launcher = launcherActor ?? missile.launchedByActor;
-            if (launcher != null && launcher.weaponManager != null && launcher.weaponManager.opticalTargeter != null)
-            {
-                OpticalTargeter tgp = launcher.weaponManager.opticalTargeter;
-                if (tgp.powered && tgp.locked && !tgp.lockedSky && !tgp.laserOccluded)
-                {
-                    Vector3 spot = tgp.visibleLaser ? tgp.visibleLaserPoint.point : tgp.lockTransform.position;
-                    if (F16WeaponGuidanceLogic.IsLaserSpotInLjdamEnvelope(
-                            bombPos, bombFwd, spot,
-                            F16WeaponGuidanceLogic.LjdamMaxSeekerRangeMeters,
-                            F16WeaponGuidanceLogic.LjdamMaxSeekerHalfConeDeg) &&
-                        !Physics.Linecast(bombPos, spot, 1, QueryTriggerInteraction.Ignore))
-                    {
-                        spotPos = spot;
-                        spotVel = tgp.lockedActor != null ? tgp.lockedActor.velocity : tgp.targetVelocity;
-                        bestDistSqr = (spot - bombPos).sqrMagnitude;
-                        found = true;
-                    }
-                }
-            }
-
-            TargetManager tm = TargetManager.instance;
-            var laserPoints = (tm != null && LaserPointsField != null)
-                ? LaserPointsField.GetValue(tm) as List<TargetManager.LaserPoint>
-                : null;
-            if (laserPoints != null)
-            {
-                for (int i = 0; i < laserPoints.Count; i++)
-                {
-                    TargetManager.LaserPoint lp = laserPoints[i];
-                    if (lp == null || !lp.active) continue;
-                    Vector3 spot = lp.position.point;
-                    float dSqr = (spot - bombPos).sqrMagnitude;
-                    if (dSqr >= bestDistSqr) continue;
-                    if (F16WeaponGuidanceLogic.IsLaserSpotInLjdamEnvelope(
-                            bombPos, bombFwd, spot,
-                            F16WeaponGuidanceLogic.LjdamMaxSeekerRangeMeters,
-                            F16WeaponGuidanceLogic.LjdamMaxSeekerHalfConeDeg) &&
-                        !Physics.Linecast(bombPos, spot, 1, QueryTriggerInteraction.Ignore))
-                    {
-                        spotPos = spot;
-                        spotVel = lp.velocity;
-                        bestDistSqr = dSqr;
-                        found = true;
-                    }
-                }
-            }
-            return found;
         }
     }
 
@@ -1187,6 +1449,26 @@ namespace F16RealismMod
         private static void Postfix(HUDGPSBombTargeter __instance)
         {
             try { F16WeaponGuidancePatch.UpdateStormBreakerHudTargeter(__instance); }
+            catch { }
+        }
+    }
+
+    [HarmonyPatch(typeof(HUDWeaponInfo), "SetWeapon")]
+    internal static class HUDWeaponInfo_SetWeapon_StormBreaker_Patch
+    {
+        private static void Postfix(HUDWeaponInfo __instance, HPEquippable weapon)
+        {
+            try { F16WeaponGuidancePatch.UpdateStormBreakerHudSublabel(__instance, weapon); }
+            catch { }
+        }
+    }
+
+    [HarmonyPatch(typeof(Missile), "UpdateTargetData")]
+    internal static class Missile_UpdateTargetData_F16Guidance_Patch
+    {
+        private static void Postfix(Missile __instance)
+        {
+            try { F16WeaponGuidancePatch.ApplyTerminalGuidanceOverride(__instance); }
             catch { }
         }
     }

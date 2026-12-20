@@ -232,8 +232,26 @@ $classify = $ew.GetMethod('ClassifyBand', $staticFlags)
 $score = $ew.GetMethod('ScoreThreat', $staticFlags)
 
 Assert-True ($classify.Invoke($null, @([single]2.0, $false, $false)).ToString() -eq 'Low') '2 GHz -> Low band'
+Assert-True ($classify.Invoke($null, @([single]3.2, $false, $false)).ToString() -eq 'Mid') '3.2 GHz -> Mid band (matches Radar.GetEMBand >= 3 GHz)'
 Assert-True ($classify.Invoke($null, @([single]5.5, $false, $false)).ToString() -eq 'Mid') '5.5 GHz -> Mid band'
+Assert-True ($classify.Invoke($null, @([single]7.8, $false, $false)).ToString() -eq 'Mid') '7.8 GHz -> Mid band (matches Radar.GetEMBand < 8 GHz)'
+Assert-True ($classify.Invoke($null, @([single]8.0, $true, $false)).ToString() -eq 'High') '8.0 GHz -> High band'
 Assert-True ($classify.Invoke($null, @([single]10.0, $true, $false)).ToString() -eq 'High') '10 GHz -> High band'
+
+$needsRestart = $ew.GetMethod('NeedsTransmitterRestart', $staticFlags)
+$holdTarget = $ew.GetMethod('ShouldHoldCurrentTarget', $staticFlags)
+$txDrfm = [RadarJammer+TransmitModes]::DRFM
+$txNoise = [RadarJammer+TransmitModes]::NOISE
+$bandLow = [EMBands]::Low
+$bandMid = [EMBands]::Mid
+$bandHigh = [EMBands]::High
+
+Assert-True (-not [bool]$needsRestart.Invoke($null, @($true, $true, $txDrfm, $txDrfm, $bandLow, $bandHigh, [single]10.0))) 'Steady DRFM transmitter must NEVER restart on band drift from JamRoutine'
+Assert-True (-not [bool]$needsRestart.Invoke($null, @($true, $true, $txDrfm, $txNoise, $bandMid, $bandMid, [single]0.5))) 'DRFM->NOISE downgrade holds during brief lock blink'
+Assert-True ([bool]$needsRestart.Invoke($null, @($true, $true, $txNoise, $txDrfm, $bandMid, $bandMid, [single]0.2))) 'NOISE->DRFM escalates immediately on active lock'
+Assert-True ([bool]$needsRestart.Invoke($null, @($true, $false, $txDrfm, $txDrfm, $bandMid, $bandMid, [single]0.1))) 'New target actor restarts transmitter'
+Assert-True ([bool]$holdTarget.Invoke($null, @($true, $false, [single]120.0, $false, [single]135.0, [single]5.0))) 'Minor score jitter (<25) keeps current jammed threat sticky'
+Assert-True (-not [bool]$holdTarget.Invoke($null, @($true, $false, [single]120.0, $true, [single]130.0, [single]0.5))) 'Active locking threat overrides non-locking threat immediately'
 
 $modeSam = [Enum]::Parse($ewModeType, 'AutoSam')
 $modeAir = [Enum]::Parse($ewModeType, 'AutoAir')
@@ -443,8 +461,14 @@ Assert-True ([single]$extRcs.Invoke($null, @('viper_agm89x1', 'AGM-89')) -gt 2.0
 $wg = $mod.GetType('F16RealismMod.F16WeaponGuidanceLogic', $true)
 $ljdamEnv = $wg.GetMethod('IsLaserSpotInLjdamEnvelope', $staticFlags)
 $aargmMmw = $wg.GetMethod('ShouldAargmUseMmwTerminal', $staticFlags)
-Assert-True ([bool]$ljdamEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 3000, 0), [UnityEngine.Vector3]::new(0, -0.5, 0.866).normalized, [UnityEngine.Vector3]::new(0, 0, 5000), [single]12000, [single]42))) 'LJDAM sees laser spot inside seeker cone'
-Assert-True (-not [bool]$ljdamEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 3000, 0), [UnityEngine.Vector3]::forward, [UnityEngine.Vector3]::new(0, 0, -500), [single]12000, [single]42))) 'LJDAM ignores spot behind bomb'
+$losClear = $wg.GetMethod('IsLinecastClearOfTerrain', $staticFlags)
+Assert-True ([bool]$losClear.Invoke($null, @($false, [UnityEngine.Vector3]::zero, [UnityEngine.Vector3]::new(0, 0, 5000), $false))) 'LOS clear when raycast hits nothing'
+Assert-True ([bool]$losClear.Invoke($null, @($true, [UnityEngine.Vector3]::new(0, 2, 4999), [UnityEngine.Vector3]::new(0, 0, 5000), $false))) 'LOS clear when raycast hits surface/target within 6m of laser spot'
+Assert-True ([bool]$losClear.Invoke($null, @($true, [UnityEngine.Vector3]::new(0, 15, 4920), [UnityEngine.Vector3]::new(0, 0, 5000), $true))) 'LOS clear when raycast hits large target ship/building collider itself (e.g. 80m carrier hull)'
+Assert-True (-not [bool]$losClear.Invoke($null, @($true, [UnityEngine.Vector3]::new(0, 400, 2500), [UnityEngine.Vector3]::new(0, 0, 5000), $false))) 'LOS blocked when raycast hits intervening terrain ridge'
+
+Assert-True ([bool]$ljdamEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4800, 0), [UnityEngine.Vector3]::forward, [UnityEngine.Vector3]::new(0, 0, 4000), [single]18000, [single]70))) 'LJDAM acquires steep 50-deg look-down laser spot immediately after center-HUD level release'
+Assert-True (-not [bool]$ljdamEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 3000, 0), [UnityEngine.Vector3]::forward, [UnityEngine.Vector3]::new(0, 0, -500), [single]18000, [single]70))) 'LJDAM ignores spot behind bomb'
 Assert-True ([bool]$aargmMmw.Invoke($null, @([single]9000, [single]12, [single]2.0, $true))) 'AARGM activates MMW when SAM shuts down'
 Assert-True (-not [bool]$aargmMmw.Invoke($null, @([single]9000, [single]12, [single]0.3, $true))) 'AARGM stays passive ARM while SAM still emitting'
 Assert-True (-not [bool]$aargmMmw.Invoke($null, @([single]9000, [single]12, [single]2.0, $false))) 'AARGM requires LOS for MMW'
@@ -458,6 +482,7 @@ $gbuModeEnum = $mod.GetType('F16RealismMod.Gbu53GuidanceMode', $true)
 $nextMode = $wg.GetMethod('NextStormBreakerMode', $staticFlags)
 $modeLbl = $wg.GetMethod('GetStormBreakerModeLabel', $staticFlags)
 $smsTag = $wg.GetMethod('GetStormBreakerSmsTag', $staticFlags)
+$hudSub = $wg.GetMethod('GetStormBreakerHudSublabel', $staticFlags)
 $surfRole = $wg.GetMethod('IsStormBreakerSurfaceRole', $staticFlags)
 $sbEnv = $wg.GetMethod('IsStormBreakerMmwTargetInEnvelope', $staticFlags)
 
@@ -471,10 +496,14 @@ Assert-True ($nextMode.Invoke($null, @($mLaser)) -eq $mDumb) 'StormBreaker cycle
 Assert-True ($nextMode.Invoke($null, @($mDumb)) -eq $mMmw) 'StormBreaker cycles DUMB -> MMW'
 Assert-True ($modeLbl.Invoke($null, @($mMmw)) -eq 'MMW' -and $modeLbl.Invoke($null, @($mGps)) -eq 'GPS' -and $modeLbl.Invoke($null, @($mLaser)) -eq 'LASER' -and $modeLbl.Invoke($null, @($mDumb)) -eq 'DUMB') 'StormBreaker EQUIP mode labels'
 Assert-True ($smsTag.Invoke($null, @($mMmw)) -eq 'MMW' -and $smsTag.Invoke($null, @($mGps)) -eq 'GPS' -and $smsTag.Invoke($null, @($mLaser)) -eq 'LASR' -and $smsTag.Invoke($null, @($mDumb)) -eq 'DUMB') 'StormBreaker Mini-SMS mode tags'
+Assert-True ($hudSub.Invoke($null, @($mMmw)) -eq "SDB II`nMMW" -and $hudSub.Invoke($null, @($mGps)) -eq "SDB II`nGPS" -and $hudSub.Invoke($null, @($mLaser)) -eq "SDB II`nLASER" -and $hudSub.Invoke($null, @($mDumb)) -eq "SDB II`nDUMB") 'StormBreaker HUD sublabels'
 
+Assert-True ([bool]$surfRole.Invoke($null, @([Actor+Roles]::None))) 'StormBreaker MMW engages static ground structures/tents (Roles.None)'
+Assert-True ([bool]$surfRole.Invoke($null, @([Actor+Roles]::Ground))) 'StormBreaker MMW engages Ground'
 Assert-True ([bool]$surfRole.Invoke($null, @([Actor+Roles]::GroundArmor))) 'StormBreaker MMW engages GroundArmor'
 Assert-True ([bool]$surfRole.Invoke($null, @([Actor+Roles]::Ship))) 'StormBreaker MMW engages Ship'
 Assert-True (-not [bool]$surfRole.Invoke($null, @([Actor+Roles]::Air))) 'StormBreaker MMW ignores Air actors'
+Assert-True (-not [bool]$surfRole.Invoke($null, @([Actor+Roles]::Missile))) 'StormBreaker MMW ignores Missile actors'
 Assert-True ([bool]$sbEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4000, 0), [UnityEngine.Vector3]::new(0, -0.5, 0.866).normalized, [UnityEngine.Vector3]::new(200, 0, 6000), [UnityEngine.Vector3]::new(0, 0, 5800), [single]14000, [single]42, [single]1500, $true))) 'StormBreaker MMW accepts vehicle inside seeker cone & 1.5 km basket'
 Assert-True (-not [bool]$sbEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4000, 0), [UnityEngine.Vector3]::new(0, -0.5, 0.866).normalized, [UnityEngine.Vector3]::new(3000, 0, 6000), [UnityEngine.Vector3]::new(0, 0, 5800), [single]14000, [single]42, [single]1500, $true))) 'StormBreaker MMW rejects vehicle outside 1.5 km basket'
 Assert-True ([bool]$sbEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4000, 0), [UnityEngine.Vector3]::new(0, -0.5, 0.866).normalized, [UnityEngine.Vector3]::new(3000, 0, 6000), [UnityEngine.Vector3]::new(0, 0, 5800), [single]14000, [single]42, [single]1500, $false))) 'StormBreaker MMW tracks explicitly designated moving actor beyond initial basket'

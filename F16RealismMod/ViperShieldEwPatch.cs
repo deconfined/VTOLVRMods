@@ -26,17 +26,73 @@ namespace F16RealismMod
         internal const float DrwrPrecisionDeg = 0.12f;
         internal const float HtsBoostPrecisionDeg = 0.08f;
 
+        internal const float MinAssignmentHoldSeconds = 2.5f;
+        internal const float TargetSwitchScoreHysteresis = 25f;
+
         internal static EMBands ClassifyBand(float freqGhz, bool isAirTarget, bool isShip)
         {
+            // Match VTOL VR Radar.GetEMBand(freq) thresholds exactly (< 3 GHz Low, < 8 GHz Mid, >= 8 GHz High)
+            // so JamRoutine's internal DRFM SetEMBand(Radar.GetEMBand(contact.frequency)) never disagrees.
             if (freqGhz > 0.01f)
             {
-                if (freqGhz < 3.5f) return EMBands.Low;
-                if (freqGhz < 7.5f) return EMBands.Mid;
+                if (freqGhz < 3.0f) return EMBands.Low;
+                if (freqGhz < 8.0f) return EMBands.Mid;
                 return EMBands.High;
             }
             if (isAirTarget) return EMBands.High;
             if (isShip) return EMBands.Mid;
             return EMBands.Mid;
+        }
+
+        /// <summary>
+        /// Decides whether an already-configured transmitter needs a StopJam/BeginJam restart.
+        /// Critically, in DRFM mode RadarJammer.JamRoutine self-tracks the emitter's exact EM band from
+        /// Radar.GetEMBand(contact.frequency), so restarting on band difference causes an infinite 0.35s loop.
+        /// </summary>
+        internal static bool NeedsTransmitterRestart(
+            bool isTransmitting,
+            bool sameActor,
+            RadarJammer.TransmitModes currentMode,
+            RadarJammer.TransmitModes desiredMode,
+            EMBands currentBand,
+            EMBands desiredBand,
+            float secondsSinceAssigned)
+        {
+            if (!isTransmitting)
+                return true;
+            if (!sameActor)
+                return true;
+
+            if (currentMode != desiredMode)
+            {
+                // Escalate NOISE -> DRFM immediately when an emitter locks us;
+                // hold DRFM -> NOISE briefly so flickering locks don't spam StopJam/BeginJam.
+                if (desiredMode == RadarJammer.TransmitModes.DRFM)
+                    return true;
+                return secondsSinceAssigned >= MinAssignmentHoldSeconds;
+            }
+
+            if (desiredMode == RadarJammer.TransmitModes.DRFM)
+                return false;
+
+            return currentBand != desiredBand && secondsSinceAssigned >= MinAssignmentHoldSeconds;
+        }
+
+        internal static bool ShouldHoldCurrentTarget(
+            bool currentStillActive,
+            bool currentIsLocked,
+            float currentScore,
+            bool challengerIsLocked,
+            float challengerScore,
+            float secondsSinceAssigned)
+        {
+            if (!currentStillActive)
+                return false;
+            if (challengerIsLocked && !currentIsLocked)
+                return false;
+            if (secondsSinceAssigned < MinAssignmentHoldSeconds)
+                return true;
+            return challengerScore < currentScore + TargetSwitchScoreHysteresis;
         }
 
         internal static float ScoreThreat(
@@ -182,6 +238,7 @@ namespace F16RealismMod
         private RadarJammer.TransmitModes tx0PreferredMode = RadarJammer.TransmitModes.DRFM;
         private RadarJammer.TransmitModes tx1PreferredMode = RadarJammer.TransmitModes.NOISE;
         private readonly List<ThreatCandidate> sortedThreats = new List<ThreatCandidate>();
+        private readonly float[] txAssignedTime = new float[2];
         private float nextEvalTime;
         private float nextUiRefreshTime;
 
@@ -425,6 +482,8 @@ namespace F16RealismMod
             }
 
             internalJammer.BeginJam(txIdx);
+            if (txIdx < txAssignedTime.Length)
+                txAssignedTime[txIdx] = Time.time;
             RefreshEwPageDisplay();
             return true;
         }
@@ -444,11 +503,18 @@ namespace F16RealismMod
         internal void StopAllJamming()
         {
             if (internalJammer == null || internalJammer.transmitters == null) return;
+            bool stoppedAny = false;
             for (int i = 0; i < internalJammer.transmitters.Length; i++)
             {
-                try { internalJammer.StopJam(i); } catch { }
+                var tx = internalJammer.transmitters[i];
+                if (tx != null && tx.isTransmitting)
+                {
+                    try { internalJammer.StopJam(i); } catch { }
+                    stoppedAny = true;
+                }
             }
-            RefreshEwPageDisplay();
+            if (stoppedAny)
+                RefreshEwPageDisplay();
         }
 
         public void CycleMode()
@@ -603,19 +669,20 @@ namespace F16RealismMod
                 hudEwRoot.layer = collHud.gameObject.layer;
                 RectTransform rt = hudEwRoot.AddComponent<RectTransform>();
                 rt.SetParent(collHud, false);
-                // Upper-left HUD data column: directly below WeaponInfo/AmmoCount (-331, +181) and above AirSpeed/Box top (+107)
-                rt.anchoredPosition = new Vector2(-331f, 136f);
-                rt.localPosition = new Vector3(-331f, 136f, 0f);
+                // Upper-left HUD data column right-aligned directly below WeaponInfo/AmmoCount (-331, +181)
+                // and cleanly above F16_HudTargetDataBlock (-331, +119) and AirSpeed/Box top (+98).
+                rt.anchoredPosition = new Vector2(-331f, 148f);
+                rt.localPosition = new Vector3(-331f, 148f, 0f);
                 rt.localRotation = Quaternion.identity;
                 rt.localScale = Vector3.one;
-                rt.sizeDelta = new Vector2(220f, 38f);
+                rt.sizeDelta = new Vector2(144f, 30f);
 
                 hudEwText = hudEwRoot.AddComponent<Text>();
                 hudEwText.font = hudFont;
                 hudEwText.material = hudMat;
                 hudEwText.color = hudColor;
                 hudEwText.fontSize = 24;
-                hudEwText.alignment = TextAnchor.MiddleLeft;
+                hudEwText.alignment = TextAnchor.MiddleRight;
                 hudEwText.horizontalOverflow = HorizontalWrapMode.Overflow;
                 hudEwText.verticalOverflow = VerticalWrapMode.Overflow;
                 hudEwText.raycastTarget = false;
@@ -775,25 +842,113 @@ namespace F16RealismMod
             sortedThreats.Sort((a, b) => b.Score.CompareTo(a.Score));
 
             int txCount = internalJammer.transmitters.Length;
+            float now = Time.time;
+
+            // Track which sortedThreats indices are already claimed so TX0 and TX1 never double-jam one emitter
+            // and existing assignments stay sticky across small score/lock jitter.
+            int[] chosenThreatIdx = new int[txCount];
+            for (int t = 0; t < txCount; t++) chosenThreatIdx[t] = -1;
+
+            // Pass 1: preserve active transmitters whose current emitter is still valid and within hysteresis
+            for (int t = 0; t < txCount; t++)
+            {
+                RadarJammer.JTransmitter tx = internalJammer.transmitters[t];
+                if (tx == null || !tx.isTransmitting || tx.aradTarget == null)
+                    continue;
+
+                int curIdx = -1;
+                for (int i = 0; i < sortedThreats.Count; i++)
+                {
+                    if (sortedThreats[i].Actor == tx.aradTarget)
+                    {
+                        curIdx = i;
+                        break;
+                    }
+                }
+                if (curIdx < 0)
+                    continue;
+
+                // Compare against highest-scoring threat not already assigned to another transmitter
+                int bestIdx = -1;
+                for (int i = 0; i < sortedThreats.Count; i++)
+                {
+                    bool claimed = false;
+                    for (int k = 0; k < t; k++)
+                    {
+                        if (chosenThreatIdx[k] == i) { claimed = true; break; }
+                    }
+                    if (!claimed) { bestIdx = i; break; }
+                }
+
+                float elapsed = t < txAssignedTime.Length ? (now - txAssignedTime[t]) : 999f;
+                bool hold = bestIdx < 0 || bestIdx == curIdx ||
+                    ViperShieldLogic.ShouldHoldCurrentTarget(
+                        true,
+                        sortedThreats[curIdx].IsLocked,
+                        sortedThreats[curIdx].Score,
+                        sortedThreats[bestIdx].IsLocked,
+                        sortedThreats[bestIdx].Score,
+                        elapsed);
+
+                if (hold)
+                    chosenThreatIdx[t] = curIdx;
+            }
+
+            // Pass 2: fill any unassigned transmitters with highest remaining threats
+            for (int t = 0; t < txCount; t++)
+            {
+                if (chosenThreatIdx[t] >= 0) continue;
+                for (int i = 0; i < sortedThreats.Count; i++)
+                {
+                    bool claimed = false;
+                    for (int k = 0; k < txCount; k++)
+                    {
+                        if (chosenThreatIdx[k] == i) { claimed = true; break; }
+                    }
+                    if (!claimed)
+                    {
+                        chosenThreatIdx[t] = i;
+                        break;
+                    }
+                }
+            }
+
+            // Pass 3: apply only actual state transitions — never touch steady transmitting channels
             for (int t = 0; t < txCount; t++)
             {
                 RadarJammer.JTransmitter tx = internalJammer.transmitters[t];
                 if (tx == null) continue;
 
-                if (t < sortedThreats.Count)
+                int idx = chosenThreatIdx[t];
+                if (idx >= 0)
                 {
-                    ThreatCandidate threat = sortedThreats[t];
+                    ThreatCandidate threat = sortedThreats[idx];
                     RadarJammer.TransmitModes desiredMode = ViperShieldLogic.SelectTransmitMode(shieldMode, threat.IsLocked);
-                    bool targetOrModeChanged = tx.isTransmitting && (tx.aradTarget != threat.Actor || tx.mode != desiredMode || tx.emBand != threat.Band);
-                    if (targetOrModeChanged)
+                    bool sameActor = tx.aradTarget == threat.Actor;
+                    float elapsed = t < txAssignedTime.Length ? (now - txAssignedTime[t]) : 999f;
+
+                    if (!ViperShieldLogic.NeedsTransmitterRestart(
+                        tx.isTransmitting,
+                        sameActor,
+                        tx.mode,
+                        desiredMode,
+                        tx.emBand,
+                        threat.Band,
+                        elapsed))
+                    {
+                        continue;
+                    }
+
+                    if (tx.isTransmitting)
                         try { internalJammer.StopJam(t); } catch { }
 
                     tx.SetEMBand(threat.Band);
                     tx.mode = desiredMode;
                     tx.power = 1.0f;
                     tx.SetARADTarget(threat.Actor, threat.Symbol, false);
-                    if (!tx.isTransmitting)
-                        internalJammer.BeginJam(t);
+                    internalJammer.BeginJam(t);
+                    if (t < txAssignedTime.Length)
+                        txAssignedTime[t] = now;
                 }
                 else if (tx.isTransmitting)
                 {

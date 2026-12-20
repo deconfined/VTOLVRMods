@@ -988,19 +988,21 @@ namespace F16RealismMod
                 hudTargetDataRoot.layer = collHud.gameObject.layer;
                 RectTransform rt = hudTargetDataRoot.AddComponent<RectTransform>();
                 rt.SetParent(collHud, false);
-                // Right HUD margin directly below AltBox (314, 51), clear of DLZ (x=219) and VerticalVel (y=-211).
-                rt.anchoredPosition = new Vector2(314f, -58f);
-                rt.localPosition = new Vector3(314f, -58f, 0f);
+                // Upper-left HUD data column right-aligned cleanly below WeaponInfo/AmmoCount (-331, +181)
+                // and ViperShield EW XMIT (-331, +148), safely above AirSpeed/Box top (+98) and well clear
+                // of the right-hand altitude tape (AltMask2/AltLadderLine).
+                rt.anchoredPosition = new Vector2(-331f, 119f);
+                rt.localPosition = new Vector3(-331f, 119f, 0f);
                 rt.localRotation = Quaternion.identity;
                 rt.localScale = Vector3.one;
-                rt.sizeDelta = new Vector2(160f, 34f);
+                rt.sizeDelta = new Vector2(144f, 30f);
 
                 hudTargetDataText = hudTargetDataRoot.AddComponent<Text>();
                 hudTargetDataText.font = hudFont;
                 if (hudMat != null) hudTargetDataText.material = hudMat;
                 hudTargetDataText.color = hudColor;
                 hudTargetDataText.fontSize = 24;
-                hudTargetDataText.alignment = TextAnchor.MiddleCenter;
+                hudTargetDataText.alignment = TextAnchor.MiddleRight;
                 hudTargetDataText.horizontalOverflow = HorizontalWrapMode.Overflow;
                 hudTargetDataText.verticalOverflow = VerticalWrapMode.Overflow;
                 hudTargetDataText.raycastTarget = false;

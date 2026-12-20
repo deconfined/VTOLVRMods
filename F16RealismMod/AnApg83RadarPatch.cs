@@ -1211,7 +1211,7 @@ namespace F16RealismMod
                 if (elDeg < -65f || elDeg > 25f) continue;
 
                 Vector3 losTarget = tgtPos + Vector3.up * (isShip ? 6f : 2.5f);
-                if (Physics.Linecast(origin, losTarget, 1, QueryTriggerInteraction.Ignore))
+                if (!F16WeaponGuidancePatch.HasClearLineOfSight(origin, losTarget, tgt))
                     continue;
 
                 // falseId=0 for real tracks (non-zero falseId is reserved for DRFM false-target ghosts)
