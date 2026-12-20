@@ -22,6 +22,10 @@ namespace F16RealismMod
         // HP 2,3,4 & HP 8,9,10 hang beneath the wing spar from the 6 underwing pylons (±28.2, ±19.0, ±9.8).
         internal static readonly float[] WingStationX = { -39.2f, -28.2f, -19.0f, -9.8f, 9.8f, 19.0f, 28.2f, 39.2f };
 
+        // Safe horizontal inset for the bottom status row so GUN rounds and CFT CAT III
+        // clear the Tall_MFD's curved lower-left / lower-right bezel corners.
+        internal const float BottomCornerSafeX = 38.5f;
+
         internal static bool IsWingtipStation(int hardpointIdx)
         {
             return hardpointIdx == 1 || hardpointIdx == 11;
@@ -37,55 +41,105 @@ namespace F16RealismMod
         }
 
         /// <summary>
+        /// Strips a trailing rack quantity indicator (e.g. "x4", "x2", "(x3)", "×4") from a store name
+        /// so numeric model suffixes ending in 9 + "xN" (such as "viper_gbu39x4" or "agm89x2") never
+        /// produce false "9X" matches. Leaves genuine model suffixes like "AIM-9X" intact.
+        /// </summary>
+        internal static string StripQuantitySuffix(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+            string s = raw.Trim().ToUpperInvariant();
+            if (s.EndsWith("(CLONE)")) s = s.Substring(0, s.Length - 7).TrimEnd();
+
+            int end = s.Length;
+            while (end > 0)
+            {
+                int i = end;
+                bool wrapped = false;
+                if (i > 0 && s[i - 1] == ')')
+                {
+                    wrapped = true;
+                    i--;
+                    while (i > 0 && s[i - 1] == ' ') i--;
+                }
+
+                int digitsEnd = i;
+                while (i > 0 && char.IsDigit(s[i - 1])) i--;
+                if (i == digitsEnd) break;
+
+                if (i > 0 && (s[i - 1] == 'X' || s[i - 1] == '×'))
+                {
+                    i--;
+                    while (i > 0 && (s[i - 1] == ' ' || s[i - 1] == '_' || s[i - 1] == '-')) i--;
+                    if (wrapped)
+                    {
+                        if (i > 0 && s[i - 1] == '(')
+                        {
+                            i--;
+                            while (i > 0 && (s[i - 1] == ' ' || s[i - 1] == '_' || s[i - 1] == '-')) i--;
+                        }
+                        else break;
+                    }
+                    end = i;
+                    continue;
+                }
+                break;
+            }
+
+            return s.Substring(0, end).TrimEnd();
+        }
+
+        /// <summary>
         /// Abbreviates an F-16 equip short/full name into a crisp 2-4 character SMS pylon code.
         /// </summary>
         internal static string AbbreviateStoreName(string shortName, string fullName, string resourceName)
         {
-            string combined = ((shortName ?? string.Empty) + " " + (fullName ?? string.Empty) + " " + (resourceName ?? string.Empty))
-                .ToUpperInvariant();
+            string combined = StripQuantitySuffix(shortName) + " " + StripQuantitySuffix(fullName) + " " + StripQuantitySuffix(resourceName);
 
             if (string.IsNullOrWhiteSpace(combined)) return "---";
 
-            // Air-to-Air missiles
-            if (combined.Contains("120D")) return "120D";
-            if (combined.Contains("120C") || combined.Contains("AMRAAM") || combined.Contains("120")) return "120C";
-            if (combined.Contains("AIM-7") || combined.Contains("SPARROW")) return "7M";
-            if (combined.Contains("IRIS") || combined.Contains("AIRS-T")) return "IR-T";
-            if (combined.Contains("9X")) return "9X";
-            if (combined.Contains("9E") || combined.Contains("9M") || combined.Contains("AIM-9") || combined.Contains("SIDEWINDER")) return "9M";
-
-            // SEAD / Air-to-Surface missiles
-            if (combined.Contains("88E") || combined.Contains("AARGM")) return "88E";
-            if (combined.Contains("88") || combined.Contains("HARM")) return "88C";
-            if (combined.Contains("89")) return "89";
-            if (combined.Contains("158") || combined.Contains("JASSM")) return "158";
-            if (combined.Contains("154") || combined.Contains("JSOW")) return "154";
-            if (combined.Contains("65") || combined.Contains("MAVERICK") || combined.Contains("AGM-65")) return "65";
-            if (combined.Contains("145")) return "145";
-            if (combined.Contains("161")) return "161";
-
-            // Precision bombs / rockets
-            if (combined.Contains("54") || combined.Contains("LJDAM")) return "54L";
-            if (combined.Contains("53") || combined.Contains("SDB II") || combined.Contains("STORMBREAKER")) return "53B";
-            if (combined.Contains("39") || combined.Contains("SDB")) return "39";
-            if (combined.Contains("38")) return "38";
-            if (combined.Contains("31")) return "31";
-            if (combined.Contains("12") && combined.Contains("GBU")) return "12";
-            if (combined.Contains("97") || combined.Contains("CBU")) return "97";
-            if (combined.Contains("MK-82") || combined.Contains("MK82")) return "82";
-            if (combined.Contains("MK-83") || combined.Contains("MK83")) return "83";
-            if (combined.Contains("APKWS") || combined.Contains("HYDRA") || combined.Contains("ROCKET")) return "RKT";
-
-            // Pods & external tanks
+            // 1. Pods & external tanks first so pod names like "HARM Targeting System" (HTS)
+            //    never collide with missile keywords ("HARM").
+            if (combined.Contains("HTS")) return "HTS";
             if (combined.Contains("LEGION") || combined.Contains("IRST")) return "IRST";
             if (combined.Contains("SNIPER") || combined.Contains("LITENING") || combined.Contains("TGP")) return "TGP";
-            if (combined.Contains("HTS")) return "HTS";
             if (combined.Contains("ALQ") || combined.Contains("JAM") || combined.Contains("ECM")) return "ECM";
             if (combined.Contains("CFT") || combined.Contains("450")) return "CFT";
             if (combined.Contains("370")) return "370G";
             if (combined.Contains("300")) return "300G";
             if (combined.Contains("TANK") || combined.Contains("FUEL") || combined.Contains("DROP")) return "TANK";
             if (combined.Contains("M61") || combined.Contains("VULCAN") || combined.Contains("GUN")) return "GUN";
+
+            // 2. Precision bombs & rockets before short missile substrings so "viper_gbu39x4"
+            //    ("39X4") never matches "9X" (AIM-9X).
+            if (combined.Contains("GBU-54") || combined.Contains("GBU54") || combined.Contains("LJDAM")) return "54L";
+            if (combined.Contains("GBU-53") || combined.Contains("GBU53") || combined.Contains("SDB II") || combined.Contains("SDB2") || combined.Contains("STORMBREAKER")) return "53B";
+            if (combined.Contains("GBU-39") || combined.Contains("GBU39") || combined.Contains("SDB")) return "G39";
+            if (combined.Contains("GBU-38") || combined.Contains("GBU38")) return "G38";
+            if (combined.Contains("GBU-31") || combined.Contains("GBU31")) return "G31";
+            if (combined.Contains("GBU-12") || combined.Contains("GBU12")) return "G12";
+            if (combined.Contains("CBU-97") || combined.Contains("CBU97") || combined.Contains("CBU")) return "C97";
+            if (combined.Contains("MK-82") || combined.Contains("MK82")) return "82";
+            if (combined.Contains("MK-83") || combined.Contains("MK83")) return "83";
+            if (combined.Contains("APKWS") || combined.Contains("HYDRA") || combined.Contains("ROCKET")) return "RKT";
+
+            // 3. SEAD / Air-to-Surface missiles
+            if (combined.Contains("88E") || combined.Contains("AARGM")) return "88E";
+            if (combined.Contains("AGM-88") || combined.Contains("AGM88") || combined.Contains("HARM")) return "88C";
+            if (combined.Contains("AGM-89") || combined.Contains("AGM89")) return "89";
+            if (combined.Contains("AGM-158") || combined.Contains("AGM158") || combined.Contains("JASSM")) return "158";
+            if (combined.Contains("AGM-154") || combined.Contains("AGM154") || combined.Contains("JSOW")) return "154";
+            if (combined.Contains("AGM-65") || combined.Contains("AGM65") || combined.Contains("MAVERICK")) return "65";
+            if (combined.Contains("AGM-145") || combined.Contains("AGM145")) return "145";
+            if (combined.Contains("AGM-161") || combined.Contains("AGM161")) return "161";
+
+            // 4. Air-to-Air missiles
+            if (combined.Contains("120D")) return "120D";
+            if (combined.Contains("120C") || combined.Contains("AMRAAM") || combined.Contains("AIM-120") || combined.Contains("AIM120")) return "120C";
+            if (combined.Contains("AIM-7") || combined.Contains("AIM7") || combined.Contains("SPARROW")) return "7M";
+            if (combined.Contains("IRIS") || combined.Contains("AIRS-T")) return "IR-T";
+            if (combined.Contains("AIM-9X") || combined.Contains("AIM9X") || combined.Contains("9X")) return "9X";
+            if (combined.Contains("AIM-9") || combined.Contains("AIM9") || combined.Contains("SIDEWINDER")) return "9M";
 
             // Fallback: compact first 4 alphanumeric chars of shortName
             string src = !string.IsNullOrWhiteSpace(shortName) ? shortName : fullName;
@@ -487,24 +541,25 @@ namespace F16RealismMod
                 });
             }
 
-            // Subtle lower separator above bottom status bar
-            CreateRectImage(smsRootGo.transform, "BottomRule", new Vector2(0f, -9.2f), new Vector2(96f, 0.3f),
+            // Subtle lower separator above bottom status bar (inset clear of curved bezel corners)
+            CreateRectImage(smsRootGo.transform, "BottomRule", new Vector2(0f, -9.2f), new Vector2(82f, 0.3f),
                 new Color(0.12f, 0.36f, 0.24f, 0.65f));
 
-            // Bottom status bar: GUN rounds (left), active weapon & mode (center), CFT / CAT (right)
-            gunText = CreateLabel(smsRootGo.transform, "GunRounds", new Vector2(-47.5f, -12.1f), 19, TextAnchor.MiddleLeft, TextGreen, 0.14f, 220f);
-            activeWpnText = CreateLabel(smsRootGo.transform, "ActiveWeapon", new Vector2(0f, -12.1f), 20, TextAnchor.MiddleCenter, TextActive, 0.14f, 340f);
-            configText = CreateLabel(smsRootGo.transform, "ConfigTag", new Vector2(47.5f, -12.1f), 19, TextAnchor.MiddleRight, TextCyan, 0.14f, 220f);
+            // Bottom status bar inset clear of Tall_MFD's curved lower-left / lower-right bezel corners
+            float cornerX = ViperCpdSmsLogic.BottomCornerSafeX;
+            gunText = CreateLabel(smsRootGo.transform, "GunRounds", new Vector2(-cornerX, -11.9f), 18, TextAnchor.MiddleLeft, TextGreen, 0.132f, 200f);
+            activeWpnText = CreateLabel(smsRootGo.transform, "ActiveWeapon", new Vector2(0f, -11.9f), 19, TextAnchor.MiddleCenter, TextActive, 0.135f, 320f);
+            configText = CreateLabel(smsRootGo.transform, "ConfigTag", new Vector2(cornerX, -11.9f), 18, TextAnchor.MiddleRight, TextCyan, 0.132f, 200f);
 
-            // Always-visible L7 mode softkey tag on DisplayObject (visible in BOTH SMS and ADI modes!)
+            // Always-visible L7 mode softkey tag on DisplayObject (top-left of lower strip so it clears left wingtip 120D)
             toggleTagGo = new GameObject("Block70CpdLowerModeTag", typeof(RectTransform));
             toggleTagGo.transform.SetParent(displayObjTf, false);
             RectTransform tagRt = toggleTagGo.GetComponent<RectTransform>();
             tagRt.anchorMin = new Vector2(0.5f, 0.5f);
             tagRt.anchorMax = new Vector2(0.5f, 0.5f);
             tagRt.pivot = new Vector2(0.5f, 0.5f);
-            tagRt.anchoredPosition = new Vector2(-46.8f, -61.4f);
-            tagRt.sizeDelta = new Vector2(6.4f, 3.8f);
+            tagRt.anchoredPosition = new Vector2(-44.8f, -53.8f);
+            tagRt.sizeDelta = new Vector2(6.4f, 3.6f);
 
             Image tagBg = CreateRectImage(toggleTagGo.transform, "TagBg", Vector2.zero, new Vector2(6.4f, 3.8f),
                 new Color(0.02f, 0.03f, 0.03f, 0.88f));

@@ -448,9 +448,17 @@ Assert-True ($abbrev.Invoke($null, @('IRIS-T', 'IRIS-T (AIRS-T)', 'f16_ext_irist
 Assert-True ($abbrev.Invoke($null, @('IRST21', 'AN/ASG-34 Legion Pod', 'f16_ext_legion_irst')) -eq 'IRST') 'Legion Pod -> IRST'
 Assert-True ($abbrev.Invoke($null, @('GBU-54', 'GBU-54 LJDAM', 'f16_ext_gbu54x2')) -eq '54L') 'GBU-54 -> 54L'
 Assert-True ($abbrev.Invoke($null, @('GBU-53', 'StormBreaker SDB II', 'f16_ext_gbu53x4')) -eq '53B') 'GBU-53 -> 53B'
+Assert-True ($abbrev.Invoke($null, @('GBU-39', 'GBU-39 SDB', 'viper_gbu39x4')) -eq 'G39') 'GBU-39x4 -> G39 (never collides with 9X)'
+Assert-True ($abbrev.Invoke($null, @('AIM-9X x2', 'AIM-9X Block II (x2)', 'viper_aim9x_x2')) -eq '9X') 'AIM-9X rack strips x2 while preserving 9X'
+Assert-True ($abbrev.Invoke($null, @('MK-19', 'MK-19 Rack', 'custom_mk19x3')) -eq 'MK19') 'Unknown *9xN store strips xN and never matches 9X'
+Assert-True ($abbrev.Invoke($null, @('GBU-12', 'GBU-12 Paveway II', 'viper_gbu12x2')) -eq 'G12') 'GBU-12 -> G12'
 Assert-True ($abbrev.Invoke($null, @('AGM-88E', 'AGM-88E AARGM', 'f16_ext_agm88e')) -eq '88E') 'AGM-88E -> 88E'
+Assert-True ($abbrev.Invoke($null, @('AGM-88', 'AGM-88C HARM', 'viper_agm88')) -eq '88C') 'AGM-88C -> 88C'
+Assert-True ($abbrev.Invoke($null, @('HTS', 'HARM Targeting System', 'ViperHTS')) -eq 'HTS') 'HTS pod -> HTS (never collides with HARM/88C)'
 Assert-True ($abbrev.Invoke($null, @('TGP', 'AN/AAQ-33 Sniper XR', 'viper_tgp2')) -eq 'TGP') 'Sniper XR -> TGP'
 Assert-True ($abbrev.Invoke($null, @('370 Gal', '370-gal Wing Tank', 'Viper370Gal')) -eq '370G') '370-gal tank -> 370G'
+$safeX = [single]$sms.GetField('BottomCornerSafeX', $staticFlags).GetValue($null)
+Assert-True ($safeX -le 39.0 -and $safeX -ge 34.0) "BottomCornerSafeX inset clear of Tall_MFD curved corners ($safeX)"
 
 Assert-True ($wpnStat.Invoke($null, @('AIM-120D', 4, 'DL')) -eq 'AIM-120D  4  DL') 'Active weapon status format'
 Assert-True ($wpnStat.Invoke($null, @('', 0, '')) -eq 'NO WPN') 'Empty weapon shows NO WPN'
