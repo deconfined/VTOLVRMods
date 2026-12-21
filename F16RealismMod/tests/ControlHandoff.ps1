@@ -508,6 +508,14 @@ Assert-True ([bool]$sbEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4000, 0)
 Assert-True (-not [bool]$sbEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4000, 0), [UnityEngine.Vector3]::new(0, -0.5, 0.866).normalized, [UnityEngine.Vector3]::new(3000, 0, 6000), [UnityEngine.Vector3]::new(0, 0, 5800), [single]14000, [single]42, [single]1500, $true))) 'StormBreaker MMW rejects vehicle outside 1.5 km basket'
 Assert-True ([bool]$sbEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4000, 0), [UnityEngine.Vector3]::new(0, -0.5, 0.866).normalized, [UnityEngine.Vector3]::new(3000, 0, 6000), [UnityEngine.Vector3]::new(0, 0, 5800), [single]14000, [single]42, [single]1500, $false))) 'StormBreaker MMW tracks explicitly designated moving actor beyond initial basket'
 
+$mmwSrc = $wg.GetMethod('SelectStormBreakerMmwBasketSource', $staticFlags)
+Assert-True ($mmwSrc.Invoke($null, @($true, $true, $true, $true, $true)) -eq 'TSD') 'StormBreaker MMW prioritizes TSD target first'
+Assert-True ($mmwSrc.Invoke($null, @($false, $true, $true, $true, $true)) -eq 'SAR') 'StormBreaker MMW prioritizes GND SAR lock over TGP/GPS'
+Assert-True ($mmwSrc.Invoke($null, @($false, $false, $true, $true, $true)) -eq 'TGP-ACTOR') 'StormBreaker MMW prioritizes live hostile TGP actor lock'
+Assert-True ($mmwSrc.Invoke($null, @($false, $false, $false, $true, $true)) -eq 'GPS') 'StormBreaker MMW prioritizes active GPS target over stale post-shack TGP ground point'
+Assert-True ($mmwSrc.Invoke($null, @($false, $false, $false, $false, $true)) -eq 'TGP-PT') 'StormBreaker MMW falls back to bare TGP ground point when no TSD/SAR/GPS target exists'
+Assert-True ($mmwSrc.Invoke($null, @($false, $false, $false, $false, $false)) -eq 'NONE') 'StormBreaker MMW reports NONE when no basket source exists'
+
 Write-Output 'F16 airframe, CFT, RCS & multi-mode weapon guidance passed.'
 
 # =========================================================================

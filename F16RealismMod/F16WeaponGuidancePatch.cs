@@ -171,6 +171,30 @@ namespace F16RealismMod
             float tti = Mathf.Clamp(dist / closing, 0f, 8f);
             return targetPos + targetVel * (tti * 0.65f);
         }
+
+        /// <summary>
+        /// Real GBU-53/B StormBreaker Normal Attack (MMW) release basket priority:
+        ///   1. TSD-selected surface/naval/static actor
+        ///   2. APG-83 GND SAR locked surface/naval/static actor
+        ///   3. Sniper XR live hostile unit lock (NOT a bare ground/crater point)
+        ///   4. Active GPS waypoint (1.5 km MMW search basket)
+        ///   5. Sniper XR bare ground/area point (only when no TSD/SAR/GPS target exists)
+        /// Prevents a leftover post-shack TGP ground spot from hijacking a new GPS or TSD target.
+        /// </summary>
+        internal static string SelectStormBreakerMmwBasketSource(
+            bool hasTsdActor,
+            bool hasSarActor,
+            bool hasLiveHostileTgpActor,
+            bool hasGpsTarget,
+            bool hasTgpGroundPoint)
+        {
+            if (hasTsdActor) return "TSD";
+            if (hasSarActor) return "SAR";
+            if (hasLiveHostileTgpActor) return "TGP-ACTOR";
+            if (hasGpsTarget) return "GPS";
+            if (hasTgpGroundPoint) return "TGP-PT";
+            return "NONE";
+        }
     }
 
     internal sealed class Gbu53StormBreakerRackState : MonoBehaviour
@@ -443,21 +467,23 @@ namespace F16RealismMod
                     }
                 }
 
-                // 3. Ownship Sniper XR TGP lock on surface/naval target or ground point
+                // 3. Ownship Sniper XR live hostile surface/naval unit lock
+                //    (bare ground/crater points yield to an active GPS target below)
                 OpticalTargeter tgp = wm.opticalTargeter;
-                if (tgp != null && tgp.powered && tgp.locked && !tgp.lockedSky && tgp.lockTransform != null)
+                bool tgpHasGroundPoint = tgp != null && tgp.powered && tgp.locked && !tgp.lockedSky && tgp.lockTransform != null;
+                if (tgpHasGroundPoint && tgp.lockedActor != null && tgp.lockedActor.alive)
                 {
                     Actor tgpActor = tgp.lockedActor;
-                    if (tgpActor != null && tgpActor.alive)
+                    bool isFriendly = wm.actor != null && tgpActor.team == wm.actor.team;
+                    Actor.Roles tgpRole = tgpActor.finalCombatRole != Actor.Roles.None
+                        ? tgpActor.finalCombatRole
+                        : tgpActor.role;
+                    if (!isFriendly && F16WeaponGuidanceLogic.IsStormBreakerSurfaceRole(tgpRole))
                     {
-                        Actor.Roles tgpRole = tgpActor.finalCombatRole != Actor.Roles.None
-                            ? tgpActor.finalCombatRole
-                            : tgpActor.role;
-                        if (F16WeaponGuidanceLogic.IsStormBreakerSurfaceRole(tgpRole))
-                            targetActor = tgpActor;
+                        targetActor = tgpActor;
+                        targetPos = tgpActor.position;
+                        return true;
                     }
-                    targetPos = tgpActor != null ? tgpActor.position : tgp.lockTransform.position;
-                    return true;
                 }
 
                 // 4. Active GPS waypoint as the Ka-band MMW search basket center
@@ -466,6 +492,13 @@ namespace F16RealismMod
                 {
                     gpsTarget = wm.gpsSystem.currentGroup.currentTarget;
                     targetPos = gpsTarget.worldPosition;
+                    return true;
+                }
+
+                // 5. Fallback: Sniper XR bare ground/area point when no TSD/SAR/GPS target exists
+                if (tgpHasGroundPoint)
+                {
+                    targetPos = tgp.lockTransform.position;
                     return true;
                 }
             }
@@ -1159,34 +1192,9 @@ namespace F16RealismMod
                 : missile.transform.forward * 220f;
             Vector3 bombFwd = bombVel.normalized;
 
-            // 1. Tri-mode SAL laser override (ownship Sniper XR or allied buddy laser)
-            Vector3 laserSpot;
-            Vector3 laserVel;
-            if (LaserSpotHelper.TryFindBestLaserSpot(
-                    launcherActor ?? missile.launchedByActor,
-                    bombPos,
-                    bombFwd,
-                    F16WeaponGuidanceLogic.LjdamMaxSeekerRangeMeters,
-                    F16WeaponGuidanceLogic.LjdamMaxSeekerHalfConeDeg,
-                    out laserSpot,
-                    out laserVel))
-            {
-                basketPos = laserSpot;
-                HasTerminalOverride = true;
-                OverrideTargetPos = laserSpot;
-                OverrideTargetVel = laserVel;
-                ImmuneToGpsJam = true;
-                RefreshFallbackMemory(laserSpot, "SDB2-SAL");
-                if (!loggedLock)
-                {
-                    loggedLock = true;
-                    Main.Log("GBU-53/B StormBreaker acquired SAL laser override (dist=" +
-                             Mathf.RoundToInt((laserSpot - bombPos).magnitude) + "m).");
-                }
-                return;
-            }
-
-            // 2. Active Ka-band MMW terminal seeker (<= 18 km, +/-70 deg, target-aware LOS)
+            // 1. Normal Attack (NA): active Ka-band MMW terminal seeker only (<= 18 km, +/-70 deg, target-aware LOS).
+            //    Per real SDB II separation (NA vs LIA vs CA), MMW never lets an unrelated SAL laser spot hijack a drop;
+            //    pilots explicitly select LASER (LIA) when laser homing is desired.
             if (lockedMmwActor != null && !IsSurfaceActor(lockedMmwActor))
                 lockedMmwActor = null;
 
@@ -1218,7 +1226,7 @@ namespace F16RealismMod
                 }
             }
 
-            // 3. Autonomous Ka-band MMW acquisition inside search basket when within terminal range
+            // 2. Autonomous Ka-band MMW acquisition inside search basket when within terminal range
             if (Time.time >= nextBasketScanTime)
             {
                 nextBasketScanTime = Time.time + BasketScanIntervalSec;

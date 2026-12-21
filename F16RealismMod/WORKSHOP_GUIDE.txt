@@ -118,9 +118,9 @@ You no longer have to fight between the [b]ARAD[/b] and [b]TSD[/b] MFDs when run
 [b]GBU-53/B StormBreaker SDB II x4 (HP 3, 4, 8, 9) — Tri-Mode Guidance:[/b]
 Select GBU-53/B and cycle [b]EQUIP -> TARGET MODE[/b] (synced across all mounted GBU-53 racks, shown live on Mini-SMS):
 [list]
-[*][b]MMW (default):[/b] Active Ka-band millimeter-wave seeker + Link-16 midcourse updates + automatic laser override. Targets in priority order: (1) TSD-selected ground/ship target, (2) Sniper XR TGP lock, or (3) active GPS waypoint as a 1.5 km search basket. Inside 14 km with line-of-sight, the active MMW seeker autonomously acquires and tracks moving or stationary hostile vehicles and ships through clouds/weather — even if they emit nothing. If you lase a target, the bomb automatically follows the laser spot.
-[*][b]GPS:[/b] Pure GPS/INS glide onto your active GPS waypoint with full HUD deploy-ring plotting (zero terminal MMW diversion).
-[*][b]LASER (LASR):[/b] Semi-active laser homing onto ownship Sniper XR or buddy-lased targets (LOAL supported).
+[*][b]MMW (Normal Attack — default):[/b] Pure active Ka-band millimeter-wave seeker + Link-16 midcourse updates (never hijacked by an unrelated Sniper XR laser spot). Release basket priority: (1) TSD-selected ground/ship target, (2) APG-83 GND SAR lock, (3) live hostile TGP unit lock, (4) active GPS waypoint (1.5 km search basket), or (5) bare TGP ground point fallback. Autonomously acquires and tracks moving or stationary hostile vehicles and ships through clouds/weather — even if they emit nothing.
+[*][b]GPS (Coordinate Attack):[/b] Pure INS/GPS glide onto your active GPS waypoint with full HUD deploy-ring plotting (ignores both MMW and laser).
+[*][b]LASER (Laser Illuminated Attack / LASR):[/b] Explicit semi-active laser homing onto ownship Sniper XR or JTAC buddy-lased targets (LOAL supported).
 [*][b]DUMB:[/b] Unguided CCIP/CCRP ballistic release.
 [/list]
 
