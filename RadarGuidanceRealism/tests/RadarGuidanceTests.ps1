@@ -1,4 +1,5 @@
 param(
+    [string]$ModPath = '',
     [string]$Managed = 'C:\Program Files (x86)\Steam\steamapps\common\VTOL VR\VTOLVR_Data\Managed',
     [string]$Loader  = 'C:\Program Files (x86)\Steam\steamapps\common\VTOL VR Mod Loader\Managed'
 )
@@ -6,12 +7,19 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$dllPath = Join-Path $root 'bin\Release\net472\RadarGuidanceRealism.dll'
+$dllPath = if (-not [string]::IsNullOrWhiteSpace($ModPath)) {
+    $ModPath
+} else {
+    Join-Path $root 'bin\Release\net472\RadarGuidanceRealism.dll'
+}
 if (-not (Test-Path $dllPath)) {
     throw "Built assembly not found at $dllPath. Run dotnet build -c Release first."
 }
 
-$searchDirs = @($Managed, $Loader) | Where-Object { Test-Path $_ }
+$siblingLoader = Join-Path (Split-Path -Parent $Managed) 'Loader'
+$searchDirs = @($Managed, $siblingLoader, $Loader, (Split-Path -Parent $dllPath)) |
+    Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path $_) } |
+    Select-Object -Unique
 $unityCore = Join-Path $Managed 'UnityEngine.CoreModule.dll'
 if (-not (Test-Path $unityCore)) {
     throw "UnityEngine.CoreModule.dll not found under $Managed"
