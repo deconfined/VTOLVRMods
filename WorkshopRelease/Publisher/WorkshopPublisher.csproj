@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <OutputType>Exe</OutputType>
+    <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+    <DebugType>embedded</DebugType>
+    <UploaderDir Condition="'$(UploaderDir)' == '' and '$(VTOL_UPLOADER_DIR)' != ''">$(VTOL_UPLOADER_DIR)</UploaderDir>
+    <UploaderDir Condition="'$(UploaderDir)' == ''">$(MSBuildProgramFiles32)\Steam\steamapps\common\VTOL VR 3018440\@Mod Loader\Mod Uploader</UploaderDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Use Steam's installed, matching managed/native pair. Don't redistribute it. -->
+    <Reference Include="Facepunch.Steamworks.Win64" HintPath="$(UploaderDir)\Facepunch.Steamworks.Win64.dll" Private="false" />
+    <InternalsVisibleTo Include="PublisherChecks" />
+  </ItemGroup>
+  <Target Name="RequireUploader" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(UploaderDir)\Facepunch.Steamworks.Win64.dll')">
+    <Error Text="Install VTOL VR Mod Uploader (Steam Tools) or set VTOL_UPLOADER_DIR to its Mod Uploader folder." />
+  </Target>
+  <Target Name="InstallPublisher" AfterTargets="Publish">
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName).exe" DestinationFolder="$(MSBuildProjectDirectory)\.." SkipUnchangedFiles="true" />
+  </Target>
+</Project>

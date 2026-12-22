@@ -1,8 +1,0 @@
-# Keep upload folders, binaries and artwork out of the tooling repository.
-/*
-!/.gitignore
-!/stage_workshop_release.ps1
-!/_WorkshopCopy/
-/_WorkshopCopy/*
-!/_WorkshopCopy/PUBLISHING_CHECKLIST.md
-!/tests/

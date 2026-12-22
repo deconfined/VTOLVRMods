@@ -1,0 +1,304 @@
+using System.IO;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
+using WorkshopPublisher;
+
+static void Expect(bool result, string message)
+{
+    if (!result) throw new Exception(message);
+}
+
+static void Reject(Action act, string contains)
+{
+    try { act(); }
+    catch (Exception e) when (e.Message.Contains(contains, StringComparison.OrdinalIgnoreCase)) { return; }
+    throw new Exception("Expected rejection: " + contains);
+}
+
+string plain = ChangeNotes.Plain("[h2]Update[/h2]\n[list]\n[*] [b]New[/b] mode\n   [*] [code]TSD[/code] [RDR]\n[/list]");
+Expect(plain == "Update\n\n- New mode\n- TSD [RDR]", "Steam list markup or lost label: " + plain);
+string github = ChangeNotes.Plain("## v1.1.0\r\n\r\n* **Test** `AIM-260`\r\n   - _Added_ [link](https://example.org/)\n[/list]");
+Expect(github == "v1.1.0\n\n- Test AIM-260\n- Added link (https://example.org/)", "Markdown or indents leaked: " + github);
+string link = ChangeNotes.Plain("[URL=https://example.org/]Guide[/URL] [b]ok[/b] [RDR] <5 kt / __state");
+Expect(link == "Guide (https://example.org/) ok [RDR] <5 kt / __state", "Damaged labels or URL: " + link);
+Expect(ChangeNotes.Plain(github) == github, "Review must equal submitted text");
+Expect(ChangeNotes.FromRelease("v1.0.1", "## v1.0.1 — Reloads\n\n- Fixed reloads.\n\n## What's Changed\n* Release v1.0.1 — Reloads by @user in https://github.com/u/foo/pull/2\n\n**Full Changelog**: https://github.com/u/foo/compare/a...b")
+       == "v1.0.1 — Reloads\n\n- Fixed reloads.", "The generated release bullet should not repeat the heading");
+Expect(ChangeNotes.FromRelease("v1.0.0", "## What's Changed\n* Fixed slot names by @user in https://github.com/u/foo/pull/1\n\n## New Contributors\n* @user made their first contribution in https://github.com/u/foo/pull/1")
+       == "v1.0.0\n\n- Fixed slot names", "Generated release summaries must retain substantive PR titles");
+Expect(ChangeNotes.FromRelease("v2.0.0", "v2.0.0\n\nFull Changelog: https://github.com/u/foo/commits/v2.0.0") == "v2.0.0", "Link-only releases should use the staged tag fallback");
+string ReleaseBody(string tag, bool draft = false, bool prerelease = false) =>
+    JsonSerializer.Serialize(new { tag_name = tag, body = "[b]Fixed[/b] the radar.", draft, prerelease });
+Expect(ReleaseSource.ReleaseNotes("Test", "v1.0.0", ReleaseBody("Test/v1.0.0")) == "v1.0.0\n\nFixed the radar.",
+    "A matching mod release should provide plain notes");
+foreach (string release in new[] { ReleaseBody("Other/v1.0.0"), ReleaseBody("Test/v1.0.1"), ReleaseBody("v1.0.0"),
+    ReleaseBody("Test/v1.0.0", draft: true), ReleaseBody("Test/v1.0.0", prerelease: true) })
+    Expect(ReleaseSource.ReleaseNotes("Test", "v1.0.0", release) == "v1.0.0", "Wrong GitHub release accepted for this staged version");
+Console.WriteLine("Passed: flat Steam notes; links, version lines and cockpit labels retained");
+
+var sandbox = Directory.CreateTempSubdirectory("WorkshopPublisherChecks-");
+try
+{
+    const string name = "PublisherChecks";
+    var root = Directory.CreateDirectory(Path.Combine(sandbox.FullName, "WorkshopRelease")).FullName;
+    var source = Directory.CreateDirectory(Path.Combine(sandbox.FullName, name)).FullName;
+    var project = Path.Combine(source, name + ".csproj");
+    File.WriteAllText(project, "<Project />");
+    var sourceItem = Path.Combine(source, "item.json");
+    var file = Path.Combine(source, "workshop.json");
+    var image = Path.Combine(source, "thumbnail.png");
+    var game = Directory.CreateDirectory(Path.Combine(sandbox.FullName, "Game")).FullName;
+    var package = Directory.CreateDirectory(Path.Combine(root, name)).FullName;
+    string dll = Path.Combine(package, name + ".dll");
+    File.Copy(Assembly.GetExecutingAssembly().Location, dll);
+    var json = Path.Combine(package, "item.json");
+    File.WriteAllText(json, """{"Title":"Test mod","Description":"[b]Test[/b]","MetaData":{"DllName":"PublisherChecks.dll","DllHash":"","ShowOnMainList":true,"AllowLoadOnStart":true}}""");
+    File.WriteAllText(Path.Combine(root,"ReleaseMods.json"), "[\"PublisherChecks\"]");
+    File.Copy(json, sourceItem);
+    using var publisher = new Publisher(root, game, sandbox.FullName);
+    var local = Inventory.Read(package, name);
+    var md5 = Convert.ToHexStringLower(MD5.HashData(File.ReadAllBytes(dll)));
+    Expect(JsonDocument.Parse(local.Metadata).RootElement.GetProperty("DllHash").GetString() == md5, "Steam DLL hash did not match package bytes");
+    var item = new Listing(10, "Custom name", "[h1]Workshop copy[/h1]", "Unlisted", ["Vehicle", "Host Enforced"], local.Metadata, DateTime.UtcNow);
+    var outdated = item with { Metadata = item.Metadata.Replace(md5,new string('0',32)).Replace("{","{\"Extra\":true,") };
+    Catalog Scan(params Listing[] items) => Inventory.Scan(root, game, [name], "owner", items);
+    Package Match(params Listing[] items) => Publisher.Select(Scan(items), name);
+    var fresh = Match(item);
+    var change = Match(outdated);
+    Expect(fresh.State == State.Current && change.State == State.Changed && change.Metadata.Contains("\"Extra\":true"), "DLL match or forward metadata compatibility failed");
+    var unknown = Match(item with { Metadata=item.Metadata.Replace(md5, "") });
+    Expect(unknown.State == State.Unverified && unknown.CanUpdate, "An absent legacy hash is not proof of a changed DLL");
+    Expect(Match(item with {Metadata=item.Metadata.Replace(md5, new string('!',32))}).State == State.Unverified, "Invalid hashes must require explicit selection");
+    Expect(Match(item with {Metadata=item.Metadata.Replace("true","false")}).State == State.Changed, "Loader flags changed without DLL change");
+    Expect(Match(item, item with { Id = 20 }).State == State.Blocked, "Ambiguous targets must never be published");
+    Expect(Match(item with {Title = local.Title, Metadata="malformed"}).State == State.Blocked, "Must not guess identity from title");
+    var pinned = Directory.CreateDirectory(Path.Combine(sandbox.FullName, "F16RealismMod")).FullName;
+    File.WriteAllText(Path.Combine(pinned, "F16RealismMod.csproj"), "<Project />");
+    File.WriteAllText(Path.Combine(pinned, "item.json"), File.ReadAllText(json).Replace(name, "F16RealismMod"));
+    Expect(Inventory.Scan(root, game, ["F16RealismMod"], "owner", []).Packages.Single().BlockReason!.Contains("3854415833"),
+        "Absent pinned item must not become a new listing");
+    Expect(Scan(item).Packages.Single().Name == name, "Only ReleaseMods projects should enter the queue");
+    foreach (var entry in new[] { "private-key.txt", "workshop.json", "thumbnail.png", "thumbnail.jpg" })
+    {
+        string extra = Path.Combine(package, entry);
+        File.WriteAllText(extra, "not for publishing");
+        Expect(Match(item).State == State.Blocked, "Additional files must block upload: " + entry);
+        File.Delete(extra);
+    }
+    File.Delete(project);
+    var missing = WorkshopMetadata.Initialize(root, Match(item));
+    Expect(missing.State == State.Blocked && !File.Exists(file), "Missing project must not become a metadata destination");
+    File.WriteAllText(project, "<Project />");
+    Reject(() => Inventory.RequireName("..\\not-a-mod"), "Invalid mod");
+    Console.WriteLine("Passed: identity, changed DLLs and metadata, invalid targets and upload folder boundaries");
+
+    var plan = Publisher.Normalize(new Request(change, "[i]Notes[/i]"), false);
+    Expect(plan is { Description:null, Preview:null, Tags:null, Visibility:null, Title:null, Notes:"Notes" }, "A default update must not mutate the listing");
+    var live = item with { Updated = item.Updated.AddSeconds(5), Metadata=change.Metadata };
+    Expect(Publisher.Confirmed(plan, live), "Correct readback was rejected");
+    Expect(!Publisher.Confirmed(plan, live with {Title="Replaced"}) && !Publisher.Confirmed(plan, outdated)
+        && !Publisher.Confirmed(plan, live with {Visibility="Public"}) && !Publisher.Confirmed(plan, live with {Id=91}), "Incorrect readback accepted");
+    var older = plan with { Package=change with {Installed=new Version(99,0,0,0)} };
+    Reject(() => Publisher.Normalize(older, false), "older");
+    Expect(Publisher.Normalize(older, true).Package.IsOlder, "Explicit development override");
+    Reject(() => Publisher.Normalize(plan with {Create=true}, false), "Already on Steam");
+    Reject(() => Publisher.Normalize(plan with {Description=new string('ñ', 4100)}, false), "UTF-8");
+    Reject(() => Publisher.Normalize(plan with {Tags=["Client Side","Host Enforced"]}, false), "either");
+    var create = new Request(Match(),"Initial release",true,Tags:["Weapon"]);
+    Reject(() => Publisher.Normalize(create with {Visibility="Public"}, false), "private");
+    Reject(() => Publisher.Normalize(create, false), "thumbnail");
+    string preview = Path.Combine(sandbox.FullName, "preview.png");
+    File.WriteAllBytes(preview, new byte[1 << 20]);
+    Reject(() => Publisher.Normalize(create with {Preview=preview}, false), "1 MiB");
+    File.WriteAllBytes(preview, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="));
+    create = Publisher.Normalize(create with {Preview=preview},false);
+    Expect(create is { Visibility:"Private", Description:"[b]Test[/b]" }, "Description markup must survive private creation");
+    Console.WriteLine("Passed: field preservation, rollback guard, byte limits, private creation and readback checks");
+
+    var notesDir = Directory.CreateDirectory(Path.Combine(source, "ChangeNotes")).FullName;
+    var label = Inventory.VersionLabel(local.Version!);
+    File.WriteAllText(Path.Combine(notesDir, label + ".txt"), $"{label}\r\n\r\n[*] [b]Staged version[/b]");
+    File.WriteAllText(Path.Combine(notesDir, "v99.99.99.txt"), "Newer unreleased notes");
+    Expect(await publisher.NotesAsync(change) == $"{label}\n\n- Staged version",
+        "Notes should come from the source file for exactly the staged version, in plain text");
+    Expect(await publisher.NotesAsync(change with { Version = new Version(1, 2, 3, 4) }) == "v1.2.3.4",
+        "A non-release revision must not use notes for a different build");
+
+    // Existing pages seed from Steam, even before the first package is staged.
+    var parked = Path.Combine(sandbox.FullName, "Parked");
+    Directory.Move(package, parked);
+    File.Copy(preview, image);
+    var seeded = WorkshopMetadata.Initialize(root, Match(item));
+    var seed = JsonSerializer.Deserialize<WorkshopMetadata>(File.ReadAllText(file))!;
+    Expect(seeded is { State: State.Unstaged, Preview: null } && seed.Title == item.Title && seed.Description == item.Description &&
+        seed.WorkshopId == item.Id && seed.Visibility == item.Visibility && seed.Tags.SequenceEqual(item.Tags),
+        "Initialization must preserve the owned listing rather than replace it with manifest text or a different thumbnail");
+    Expect(!Directory.Exists(package), "Initializing the source listing must not create a staged folder");
+    File.Delete(file);
+    Directory.Move(parked, package);
+
+    // New listings use the source manifest and artwork, not the staged item.json.
+    string copy = "[h1]Saved listing[/h1]\n\n[list]\n[*]Custom copy — local\n[/list]";
+    File.WriteAllText(sourceItem, JsonSerializer.Serialize(new
+    {
+        Title = "Local name", Description = copy, Tags = new[] { "Weapon", "Multiplayer Compatible", "Host Enforced" },
+        MetaData = new { DllName = name + ".dll", AllowLoadOnStart = true, ShowOnMainList = true }
+    }));
+    var preset = WorkshopMetadata.Initialize(root, Match());
+    Expect(preset is { Title: "Local name", Source.Visibility: "Private" } && preset.DescriptionPath == file &&
+        !File.Exists(Path.Combine(package, "workshop.json")) && !File.Exists(Path.Combine(package, "thumbnail.png")),
+        "Initialization didn't isolate source files from the staged release");
+    var auto = Publisher.Normalize(new Request(preset, "[b]Plain notes[/b]", true), false);
+    Expect(auto.Preview == image && auto.Description == copy && auto.Notes == "Plain notes" &&
+           auto.Visibility == "Private" && auto.Tags!.SequenceEqual(["Weapon","Multiplayer Compatible","Host Enforced"]),
+           "A saved listing should be ready without providing any field overrides");
+    Expect(preset.Fingerprint == local.Fingerprint, "Listing files must stay outside the staged payload");
+    var draft = new ProjectRow(preset, false, () => { }, null) { Notes = "[b]Plain notes[/b]", Included = true };
+    var gui = Publisher.Normalize(draft.BuildRequest(), false);
+    Expect(draft.Included && gui.Create && gui.Preview == auto.Preview && gui.Description == auto.Description &&
+           gui.Tags!.SequenceEqual(auto.Tags!) && gui.Notes == auto.Notes, "Desktop and CLI must agree on the new listing");
+    var initial = JsonSerializer.Deserialize<WorkshopMetadata>(File.ReadAllText(file))!;
+    (initial with { Description = "Revised listing" }).Save(root, preset);
+    draft.Description = "Superseded draft";
+    var refreshed = new ProjectRow(WorkshopMetadata.Initialize(root, Match()), false, () => { }, draft);
+    Expect(refreshed.Description == "Revised listing" && refreshed.Notes == draft.Notes, "Refresh ignored changed local copy or discarded edited notes");
+    refreshed.Description = "Manual edit";
+    refreshed.SetPreview(preview);
+    var custom = new ProjectRow(Match(), false, () => { }, refreshed).BuildRequest();
+    Expect(custom.Description == "Manual edit" && custom.Preview == preview, "Refresh discarded a manual override");
+    var manual = Publisher.Normalize(new Request(preset, "Test", true, Description:"Override", Preview:preview, Tags:["Helmet"]),false);
+    Expect(manual.Description == "Override" && manual.Preview == preview && manual.Tags!.SequenceEqual(["Helmet"]), "Explicit values did not win");
+    File.AppendAllText(image, "different bytes");
+    Reject(() => Publisher.Normalize(auto, false), "thumbnail changed");
+    Reject(() => refreshed.SaveMetadata(root), "thumbnail changed on disk");
+    File.Delete(file);
+    Console.WriteLine("Passed: exact version notes, Steam-first initialization, source manifest, refresh, overrides and stale preview protection");
+
+    var settings = seed with { Description = "[b]One[/b]\nTwo", Thumbnail = "thumbnail.png" };
+    foreach (var invalid in new[] { preview, "../Other/thumbnail.png", "sub/thumbnail.png", "./thumbnail.png", "other.png", "thumbnail.jpeg" })
+    {
+        var bad = settings with { Thumbnail = invalid };
+        Reject(() => bad.Save(root, local), "thumbnail.jpg or thumbnail.png");
+        File.WriteAllText(file, JsonSerializer.Serialize(bad));
+        Expect(Match(item).State == State.Blocked, "Escaping or nonstandard thumbnail path accepted: " + invalid);
+        File.Delete(file);
+    }
+    File.Copy(preview, image, true);
+    settings.Save(root, local);
+    var saved = item with { Description = "[b]One[/b]\r\nTwo", Tags = ["host enforced", "vehicle"],
+        PreviewUrl = $"https://images.steamusercontent.com/ugc/123/{WorkshopMetadata.PreviewId(image).ToLowerInvariant()}/?size=512" };
+    var synced = Match(saved);
+    Expect(synced is { State:State.Current, Changes:ListingFields.None } && synced.Fingerprint == local.Fingerprint &&
+        synced.DescriptionPath == file && synced.Preview == image, "Line endings, tag order/case or thumbnail URL produced a false change");
+    Expect(Match().State == State.Blocked && Match(saved with {Id=999}).State == State.Blocked, "A pinned item was retargeted or offered for creation");
+    var unchanged = new ProjectRow(synced, false, () => {}, null) { Notes = "Reupload" };
+    Expect(unchanged.HasPreview && unchanged.BuildRequest() is { Title:null, Description:null, Tags:null, Visibility:null, Preview:null },
+        "Inspecting a matched thumbnail should not resubmit it");
+    var mods = new (Listing Other, ListingFields Field)[]
+    {
+        (saved with {Title = "Steam edit"}, ListingFields.Title),
+        (saved with {Description = "Old description"}, ListingFields.Description),
+        (saved with {Tags = ["Sound"]}, ListingFields.Tags),
+        (saved with {Visibility = "Private"}, ListingFields.Visibility),
+        (saved with {PreviewUrl = null}, ListingFields.Thumbnail)
+    };
+    foreach (var (other, field) in mods)
+    {
+        var changed = Match(other);
+        Expect(changed.State == State.Changed && changed.Changes == field && changed.ListingChangeOnly, $"Undetected {field} drift");
+        string note = await publisher.NotesAsync(changed);
+        Expect(note.Contains(field.ToString(), StringComparison.OrdinalIgnoreCase) && !note.Contains("v1."), "Reused release notes for a listing-only edit");
+        var command = Publisher.Normalize(new Request(changed, note), false);
+        var row = new ProjectRow(changed, false, () => {}, null) { Notes = note };
+        var desktop = Publisher.Normalize(row.BuildRequest(), false);
+        Expect(command.ListingOnly && desktop.ListingOnly && Publisher.Describe(command) == Publisher.Describe(desktop) &&
+            command.Description == desktop.Description && Publisher.Confirmed(command, saved) && Publisher.Confirmed(desktop, saved) &&
+            !Publisher.Confirmed(command, other) && !Publisher.Confirmed(command, saved with { Metadata = outdated.Metadata }),
+            $"Wrong GUI/CLI delta or unreliable readback for {field}");
+        Expect((command.Description != null) == (field == ListingFields.Description) && (command.Preview != null) == (field == ListingFields.Thumbnail) &&
+            (command.Tags != null) == (field == ListingFields.Tags) && (command.Title != null) == (field == ListingFields.Title) &&
+            (command.Visibility != null) == (field == ListingFields.Visibility), $"Unrelated fields sent for {field}");
+        var snapshot = Path.Combine(sandbox.FullName, "only-" + field);
+        publisher.PrepareUpload(command, snapshot);
+        Expect(!Directory.Exists(snapshot) && File.Exists(snapshot + ".png") == (field == ListingFields.Thumbnail),
+            "Listing-only request staged downloadable files or the wrong artwork");
+    }
+    var legacy = Match(saved with { Metadata = unknown.Listing!.Metadata, Title = "Different" });
+    var legacyChange = Publisher.Normalize(new Request(legacy with { Installed = new Version(99,0) }, "Title fix"), false);
+    Expect(legacy.State == State.Changed && legacyChange.ListingOnly &&
+        Publisher.Confirmed(legacyChange, saved with { Metadata=unknown.Listing.Metadata }),
+        "A listing edit should never publish unverified or older binaries");
+    var combined = Match(saved with { Metadata = outdated.Metadata, Title = "Old title", Description = "Old text" });
+    var combinedEdit = Publisher.Normalize(new Request(combined, "New build", Title:"Override"), false);
+    Expect(!combinedEdit.ListingOnly && combinedEdit.Title == "Override" && combinedEdit.Description == settings.Description &&
+        combinedEdit.Tags == null && combinedEdit.Preview == null, "Combined content and listing delta or explicit override lost");
+    string payload = Path.Combine(sandbox.FullName,"Upload");
+    publisher.PrepareUpload(combinedEdit, payload);
+    Expect(Directory.GetFiles(payload).Select(Path.GetFileName).Order().SequenceEqual(["item.json",name + ".dll"]) &&
+        !File.Exists(Path.Combine(payload, "workshop.json")), "workshop.json leaked into Steam content");
+    unchanged.Title = "Saved by pilot";
+    unchanged.SaveMetadata(root);
+    var edited = Match(saved);
+    Expect(edited is { Title:"Saved by pilot", State:State.Changed, Changes:ListingFields.Title } && !edited.SameRevision(synced) &&
+        edited.Fingerprint == synced.Fingerprint, "Desktop save didn't register as a separate listing revision");
+    var reconciled = Match(saved with { Title = edited.Title });
+    Expect(reconciled.State == State.Current && reconciled.Changes == ListingFields.None, "A successful listing sync queued a duplicate upload");
+    Reject(() => unchanged.SaveMetadata(root), "changed on disk");
+    var updated = new ProjectRow(edited, false, () => {}, unchanged);
+    updated.Description = "Edited after refresh";
+    updated.SetPreview(preview);
+    updated.SaveMetadata(root);
+    var imported = Match(saved);
+    Expect(imported.Description == updated.Description && imported.Preview == image && imported.Changes == (ListingFields.Title | ListingFields.Description),
+        "Moving an identical image changed the listing, or an external preview was not imported");
+    var wrongFormat = Path.Combine(sandbox.FullName, "mislabeled.jpg");
+    File.Copy(preview, wrongFormat);
+    var invalidImport = new ProjectRow(imported, false, () => {}, null) { Title = "Do not save" };
+    invalidImport.SetPreview(wrongFormat);
+    Reject(() => invalidImport.SaveMetadata(root), "format must match");
+    Expect(imported.SameRevision(Match(saved)) && !File.Exists(Path.Combine(source, "thumbnail.jpg")),
+        "A failed image import must not alter the listing or artwork");
+    var replacement = Path.Combine(sandbox.FullName, "Replacement.PNG");
+    File.Copy(preview, replacement);
+    File.AppendAllText(replacement, "same path, different bytes");
+    var replacing = new ProjectRow(imported, false, () => {}, updated);
+    replacing.SetPreview(replacement);
+    replacing.SaveMetadata(root);
+    var replaced = Match(saved);
+    Expect(replaced.Preview == image && Inventory.Hash(image) == Inventory.Hash(replacement) &&
+        replaced.Changes.HasFlag(ListingFields.Thumbnail) && !imported.SameRevision(replaced) &&
+        replaced.Fingerprint == imported.Fingerprint && !File.Exists(Path.Combine(package, "thumbnail.png")),
+        "In-place thumbnail import was missed or changed the staged payload");
+    File.Delete(image);
+    Expect(Match(saved).State == State.Blocked, "Missing declared thumbnail was silently ignored");
+    File.WriteAllText(file, """{"Title":"Missing required fields"}""");
+    Expect(Match(saved).State == State.Blocked, "Incomplete file silently fell back to a stale template");
+    File.WriteAllText(file, "{");
+    Expect(Match(saved).State == State.Blocked, "Malformed listing should be blocked");
+    File.Delete(file);
+    (settings with { WorkshopId = null, Visibility = "Private" }).Save(root, local, preview);
+    var privateDraft = Publisher.Normalize(new Request(Match(), "Private", true), false);
+    Expect(privateDraft.Create && privateDraft.Visibility == "Private" && privateDraft.Description == settings.Description &&
+        privateDraft.Preview == image && privateDraft.Tags!.SequenceEqual(item.Tags) && Inventory.Hash(image) == Inventory.Hash(preview),
+        "Private creation ignored workshop.json or its imported source thumbnail");
+    File.Delete(file);
+    Console.WriteLine("Passed: per-mod metadata, per-field drift, one-shot sync, content isolation, identity, review guards and verified image identity");
+
+    var journal = new PublishingJournal(sandbox.FullName, 44);
+    using var gate = journal.Lock();
+    Reject(() => journal.Lock(), "locked");
+    journal.Save(new Entry(create,Phase.Sending,null,Inventory.Hash(preview)));
+    journal.Save(new Entry(create,Phase.Rejected,42,Inventory.Hash(preview),"Steam rejected the update"));
+    var failed = journal.Read(name)!;
+    Expect(failed.Id == 42 && failed.Request.Notes == create.Notes && failed.Request.Package.Fingerprint == local.Fingerprint, "Failed to retain private reservation");
+    var privateShell = item with { Id=42, Metadata="", Title="", Visibility="Private" };
+    var possible = Publisher.ResumePrivate(Scan(privateShell),create.Package,failed,42);
+    Expect(Publisher.Describe(create with {Package=possible,Reservation=42}).Contains("RESUME PRIVATE #42"),"Review must identify the reserved ID");
+    Reject(() => Publisher.ResumePrivate(Scan(privateShell),create.Package,failed with {Phase=Phase.Submitted},42), "Cannot safely resume");
+    Reject(() => Publisher.ResumePrivate(Scan(privateShell with {Visibility="Public"}),create.Package,failed,42), "Cannot safely resume");
+    Reject(() => Publisher.ResumePrivate(Scan(privateShell),create.Package,failed,7), "Cannot safely resume");
+    Expect(new PublishingJournal(sandbox.FullName, 45).Read(name) == null, "Cross-account receipt exposure");
+    Console.WriteLine("Passed: reserved-ID resume, uncertain result safeguards, session isolation and batch locking");
+}
+finally { sandbox.Delete(true); }

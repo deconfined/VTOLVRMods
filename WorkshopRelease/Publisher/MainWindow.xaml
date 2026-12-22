@@ -1,0 +1,353 @@
+<Window x:Class="WorkshopPublisher.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Workshop Publisher · VTOL VR" Width="1280" Height="820" MinWidth="990" MinHeight="650"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
+        FontFamily="Segoe UI" FontSize="14" Foreground="#192F41" Background="#F1F5F8"
+        Loaded="OnLoaded" Closing="OnClosing" PreviewKeyDown="OnKeyDown">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="Show"/>
+        <SolidColorBrush x:Key="Accent" Color="#006D69"/>
+        <SolidColorBrush x:Key="Muted" Color="#526778"/>
+        <SolidColorBrush x:Key="Line" Color="#D8E1E7"/>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="9"/>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#BDCDD7"/>
+            <Setter Property="Foreground" Value="#1D384A"/>
+            <Setter Property="Padding" Value="13,7"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="1" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                            </Border>
+                            <Border Name="Shade" CornerRadius="5" IsHitTestVisible="False"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shade" Property="Background" Value="#0F001B32"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Shade" Property="Background" Value="#24001B32"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.48"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="Button" x:Key="Primary" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="{StaticResource Accent}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
+            <Setter Property="Foreground" Value="White"/>
+        </Style>
+        <Style TargetType="Button" x:Key="Link" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="5,5"/>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="Foreground" Value="#192F41"/>
+            <Setter Property="BorderBrush" Value="#B5C7D2"/>
+            <Setter Property="Padding" Value="7,5"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+        </Style>
+        <Style TargetType="TextBlock" x:Key="Hint">
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <Style TargetType="TextBlock" x:Key="Field">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,13,0,5"/>
+        </Style>
+        <Style TargetType="TextBlock" x:Key="VersionCell">
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Padding" Value="5,0,0,0"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid x:Name="Workspace">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="22,15">
+                <DockPanel>
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                        <Button x:Name="VerifyButton" Content="Verify uploads" Click="VerifyClick" Margin="0,0,9,0"/>
+                        <Button x:Name="StageButton" Content="Stage from GitHub…" Click="StageClick" Margin="0,0,9,0"/>
+                        <Button x:Name="LocalStageButton" Content="Build &amp; stage locally…" Click="StageClick" Margin="0,0,9,0"/>
+                        <Button Content="Refresh" Click="RefreshClick"/>
+                    </StackPanel>
+                    <Border Background="{StaticResource Accent}" Width="44" Height="44" CornerRadius="10" Margin="0,0,13,0">
+                        <Path Fill="White" Data="M 0,15 L 28,1 L 18,29 L 13,18 L 23,7 L 11,16 Z"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel>
+                        <TextBlock Text="Workshop Publisher" FontSize="22" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="Account" Text="VTOL VR" FontSize="13" Foreground="{StaticResource Muted}"
+                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <Grid Grid.Row="1" Margin="18,16" x:Name="CatalogArea">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="61*"/>
+                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="39*" MinWidth="350"/>
+                </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource Card}" Padding="1,0,1,6">
+                    <DockPanel>
+                        <DockPanel DockPanel.Dock="Top" Margin="16,13,12,13">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="SelectChanged" Content="Select changed" Click="SelectChangedClick"/>
+                                <Button x:Name="Clear" Content="Clear" Style="{StaticResource Link}" Click="ClearClick" Margin="6,0,0,0"/>
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="Projects" FontSize="18" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="Counts" Style="{StaticResource Hint}"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <Grid>
+                            <DataGrid Name="Projects" Background="White" BorderThickness="0" GridLinesVisibility="Horizontal"
+                                      HorizontalGridLinesBrush="#E7EDF1" HeadersVisibility="Column" RowHeight="57"
+                                      IsReadOnly="True" AutoGenerateColumns="False" CanUserReorderColumns="False"
+                                      CanUserResizeRows="False" CanUserSortColumns="False" SelectionMode="Single"
+                                      SelectionChanged="ProjectChanged" AutomationProperties.Name="Workshop projects">
+                                <DataGrid.ColumnHeaderStyle>
+                                    <Style TargetType="DataGridColumnHeader">
+                                        <Setter Property="Background" Value="#F3F6F9"/>
+                                        <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+                                        <Setter Property="FontSize" Value="13"/>
+                                        <Setter Property="FontWeight" Value="SemiBold"/>
+                                        <Setter Property="Padding" Value="0,8"/>
+                                        <Setter Property="BorderThickness" Value="0"/>
+                                    </Style>
+                                </DataGrid.ColumnHeaderStyle>
+                                <DataGrid.RowStyle>
+                                    <Style TargetType="DataGridRow">
+                                        <Setter Property="Background" Value="White"/>
+                                        <Setter Property="ToolTip" Value="{Binding Notice}"/>
+                                        <Style.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#F4F8FA"/></Trigger>
+                                            <Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="#E3F3F2"/></Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </DataGrid.RowStyle>
+                                <DataGrid.CellStyle>
+                                    <Style TargetType="DataGridCell">
+                                        <Setter Property="BorderThickness" Value="0"/>
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="Foreground" Value="#192F41"/>
+                                    </Style>
+                                </DataGrid.CellStyle>
+                                <DataGrid.Columns>
+                                    <DataGridTemplateColumn Width="42" CanUserResize="False">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <CheckBox IsChecked="{Binding Included, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                          IsEnabled="{Binding Editable}" AutomationProperties.Name="{Binding Package.Name}"
+                                                          Padding="0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="Mod / Workshop ID" Width="*" MinWidth="165">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <StackPanel VerticalAlignment="Center" Margin="0,0,7,0">
+                                                    <TextBlock Text="{Binding Package.Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="{Binding IdText}" Foreground="{StaticResource Muted}" FontSize="12"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="Status" Width="102">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <Border VerticalAlignment="Center" HorizontalAlignment="Left" CornerRadius="5" Padding="8,3">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="#EDF1F5"/>
+                                                            <Setter Property="TextElement.Foreground" Value="#415869"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Changed">
+                                                                    <Setter Property="Background" Value="#CBEEE5"/><Setter Property="TextElement.Foreground" Value="#075E52"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Unverified">
+                                                                    <Setter Property="Background" Value="#FFF0D9"/><Setter Property="TextElement.Foreground" Value="#834206"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Blocked">
+                                                                    <Setter Property="Background" Value="#FCE4E0"/><Setter Property="TextElement.Foreground" Value="#962D24"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Status}" Value="New">
+                                                                    <Setter Property="Background" Value="#DCEBFF"/><Setter Property="TextElement.Foreground" Value="#23538E"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding Status}" FontSize="13" FontWeight="SemiBold"/>
+                                                </Border>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTextColumn Header="Staged" Binding="{Binding Staged}" Width="79" ElementStyle="{StaticResource VersionCell}"/>
+                                    <DataGridTextColumn Header="Installed" Binding="{Binding Installed}" Width="91">
+                                        <DataGridTextColumn.ElementStyle>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource VersionCell}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Mismatch}" Value="True">
+                                                        <Setter Property="Foreground" Value="#A14B03"/><Setter Property="FontWeight" Value="SemiBold"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </DataGridTextColumn.ElementStyle>
+                                    </DataGridTextColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <TextBlock x:Name="Empty" Text="Scanning staged releases…" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource Hint}"/>
+                        </Grid>
+                    </DockPanel>
+                </Border>
+
+                <Border Grid.Column="2" Style="{StaticResource Card}">
+                    <Grid>
+                        <TextBlock x:Name="InspectHint" Text="Select a project to inspect its release." Style="{StaticResource Hint}"
+                                   VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        <DockPanel Name="Inspector" Visibility="Collapsed">
+                            <StackPanel x:Name="SingleCreate" DockPanel.Dock="Bottom" Margin="16,10,16,15" Orientation="Horizontal" HorizontalAlignment="Right"
+                                        Visibility="Collapsed">
+                                <Button Content="Check draft" Click="CheckNewClick" Margin="0,0,8,0"/>
+                                <Button Content="Create private…" Style="{StaticResource Primary}" Click="CreateClick"/>
+                            </StackPanel>
+                            <ScrollViewer x:Name="DetailsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel Margin="17,15,17,18">
+                                    <TextBlock Text="{Binding Package.Name}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding ListingTitle}" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
+                                    <Button Content="{Binding WorkshopLink}" Visibility="{Binding HasListing, Converter={StaticResource Show}}"
+                                            HorizontalAlignment="Left" Margin="-5,0,0,0" Style="{StaticResource Link}" Click="OpenListingClick"/>
+                                    <Border Background="#FFF0D9" Margin="0,10,0,0" Padding="10,8" CornerRadius="5"
+                                            Visibility="{Binding HasNotice, Converter={StaticResource Show}}">
+                                        <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" Foreground="#834206"/>
+                                    </Border>
+                                    <StackPanel Visibility="{Binding Editable, Converter={StaticResource Show}}">
+                                        <Border Background="#F3F7FA" CornerRadius="6" Padding="9" Margin="0,12,0,0"
+                                                Visibility="{Binding HasPreview, Converter={StaticResource Show}}">
+                                            <DockPanel>
+                                                <Image Source="{Binding PreviewImage}" Width="128" Height="72" Stretch="Uniform"
+                                                       Margin="0,0,12,0" AutomationProperties.Name="Workshop thumbnail"/>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding PreviewName}" TextWrapping="Wrap" FontWeight="SemiBold" ToolTip="{Binding PreviewLabel}"/>
+                                                    <TextBlock Text="{Binding DescriptionSource}" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </Border>
+                                        <TextBlock Text="Change notes" Style="{StaticResource Field}"/>
+                                        <TextBlock Text="Plain text only. One bullet per line, no indentation or BBCode." Style="{StaticResource Hint}"/>
+                                        <TextBox Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True"
+                                                 Height="145" Margin="0,7,0,5" AutomationProperties.Name="Change notes"/>
+                                        <TextBlock Text="{Binding NotesHint}" Style="{StaticResource Hint}"/>
+                                        <Separator Margin="0,17,0,12" Background="{StaticResource Line}"/>
+                                        <DockPanel LastChildFill="True">
+                                            <Button x:Name="SaveListing" DockPanel.Dock="Right" Click="SaveListingClick" Content="Save metadata"/>
+                                            <TextBlock FontWeight="SemiBold" Text="Source · workshop.json" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
+                                                   Text="Saved fields sync on the next approved update. Unsaved edits apply to this upload only."/>
+                                        <TextBlock Visibility="{Binding IsNew, Converter={StaticResource Show}}" Style="{StaticResource Hint}"
+                                                   Text="New listings start private."/>
+                                        <StackPanel>
+                                            <TextBlock Text="Title" Style="{StaticResource Field}"/>
+                                            <TextBox Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Workshop title"/>
+                                            <TextBlock Text="Description · BBCode allowed" Style="{StaticResource Field}"/>
+                                            <TextBlock Text="{Binding DescriptionSource}" Style="{StaticResource Hint}" Margin="0,0,0,5"/>
+                                            <TextBox Text="{Binding Description, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True"
+                                                     Height="155" AutomationProperties.Name="Workshop description"/>
+                                            <TextBlock Text="Thumbnail" Style="{StaticResource Field}"/>
+                                            <TextBlock Text="{Binding PreviewLabel}" Style="{StaticResource Hint}" ToolTip="{Binding PreviewLabel}"/>
+                                            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                                <Button Content="Choose image…" Click="ChooseImageClick"/>
+                                                <Button Content="Keep current" Style="{StaticResource Link}" Click="KeepImageClick" Margin="6,0,0,0"
+                                                        Visibility="{Binding CanUpdate, Converter={StaticResource Show}}"/>
+                                            </StackPanel>
+                                            <StackPanel Visibility="{Binding CanUpdate, Converter={StaticResource Show}}">
+                                                <TextBlock Text="Visibility" Style="{StaticResource Field}"/>
+                                                <ComboBox ItemsSource="{Binding Visibilities}" SelectedItem="{Binding Visibility}" Padding="7,5"
+                                                          AutomationProperties.Name="Workshop visibility"/>
+                                            </StackPanel>
+                                            <TextBlock Text="Tags" Style="{StaticResource Field}"/>
+                                            <ItemsControl ItemsSource="{Binding Tags}">
+                                                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate><CheckBox Margin="0,2,15,6" Content="{Binding Name}" IsChecked="{Binding Selected}"/></DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <Border Grid.Row="2" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="18,12">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="Activity" Click="ActivityClick" Style="{StaticResource Link}"/>
+                        <Button x:Name="RetryButton" Content="Retry failed…" Click="RetryClick" Visibility="Collapsed" Margin="10,0,0,0"/>
+                        <Button Name="DryRunButton" Content="Dry run" Click="DryRunClick" Margin="12,0,9,0"/>
+                        <Button Name="ReviewButton" Content="Review updates…" Style="{StaticResource Primary}" Click="ReviewClick"/>
+                    </StackPanel>
+                    <StackPanel VerticalAlignment="Center" Margin="2,0,16,0">
+                        <TextBlock x:Name="SelectionSummary" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="StatusLine" FontSize="13" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </Grid>
+        <ProgressBar x:Name="Progress" VerticalAlignment="Bottom" Height="4" Foreground="{StaticResource Accent}" Visibility="Collapsed"/>
+
+        <Border x:Name="Overlay" Background="#730F2334" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" Padding="48,32">
+            <Border Style="{StaticResource Card}" Padding="23,19" MaxWidth="740" MaxHeight="715">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Top">
+                        <TextBlock x:Name="DialogTitle" FontSize="21" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="DialogIntro" TextWrapping="Wrap" Margin="0,6,0,15" Foreground="{StaticResource Muted}"/>
+                    </StackPanel>
+                    <DockPanel DockPanel.Dock="Bottom" Margin="0,15,0,0">
+                        <Button x:Name="Proceed" DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="ProceedClick" Margin="9,0,0,0"/>
+                        <Button x:Name="Dismiss" DockPanel.Dock="Right" Click="DismissClick"/>
+                        <CheckBox x:Name="AllowOlder" Foreground="#90410A" VerticalAlignment="Center" Click="ApprovalChanged">
+                            <TextBlock Text="I approve releases older than my installed builds." TextWrapping="Wrap"/>
+                        </CheckBox>
+                    </DockPanel>
+                    <Grid>
+                        <ScrollViewer x:Name="StageScroll" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="StageOptions"/>
+                        </ScrollViewer>
+                        <TextBox x:Name="DialogText" IsReadOnly="True" Padding="12" Background="#F6F9FB" AutomationProperties.Name="Details"/>
+                    </Grid>
+                </DockPanel>
+            </Border>
+        </Border>
+    </Grid>
+</Window>

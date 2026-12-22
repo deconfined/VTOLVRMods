@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$mods = @('CustomAircraftAdapter', 'F22RealismMod', 'F16RealismMod', 'A10RealismMod', 'AGM89SeaskimFix', 'CustomSoundsFix')
+$toolRoot = Split-Path -Parent $PSScriptRoot
+$optional = 'LocalExperiment'
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) ('Workshop tests ' + [IO.Path]::GetRandomFileName())
 $release = Join-Path $sandbox 'WorkshopRelease'
 $local = Join-Path $sandbox 'Mods'
@@ -43,14 +44,20 @@ function Assert-FailedStage([string]$Case, [string]$ExpectedError) {
 
 try {
     [void][IO.Directory]::CreateDirectory($release)
-    Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'stage_workshop_release.ps1') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $toolRoot 'stage_workshop_release.ps1') -Destination $stage
+    [void][IO.Directory]::CreateDirectory((Join-Path $sandbox 'build'))
+    Copy-Item -LiteralPath (Join-Path $toolRoot '../build/Get-Mods.ps1') -Destination (Join-Path $sandbox 'build')
+    $manifest = Join-Path $release 'ReleaseMods.json'
+    Copy-Item -LiteralPath (Join-Path $toolRoot 'ReleaseMods.json') -Destination $manifest
+    [string[]]$mods = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($optional -in $mods -or 'AAMFlightRecorder' -in $mods) { throw 'Local-only projects cannot be in the default release.' }
 
     # Windows' .NET Framework compiler names each assembly after its output file.
     # No game, installed mods, NuGet restore or real release products are needed.
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
     $source = Join-Path $sandbox 'Fixture.cs'
     [IO.File]::WriteAllText($source, '[assembly: System.Reflection.AssemblyVersion("1.2.3.4")] public class Fixture {}')
-    foreach ($m in $mods) {
+    foreach ($m in ($mods + $optional)) {
         $src = Join-Path $sandbox $m
         $bin = Join-Path $src 'bin\Release\net472'
         [void][IO.Directory]::CreateDirectory($bin)
@@ -60,6 +67,9 @@ try {
         $metadata = @{ Title = $m; MetaData = @{ DllName = "$m.dll" } } | ConvertTo-Json
         [IO.File]::WriteAllText((Join-Path $src 'item.json'), $metadata)
 
+        [IO.File]::WriteAllText((Join-Path $src 'workshop.json'), "{`"Title`":`"$m listing`"}")
+        [IO.File]::WriteAllText((Join-Path $src 'thumbnail.jpg'), "art for $m")
+        if ($m -eq $optional) { continue }
         $old = Join-Path $release $m
         [void][IO.Directory]::CreateDirectory($old)
         [IO.File]::WriteAllText((Join-Path $old 'obsolete.txt'), 'previous release')
@@ -87,14 +97,67 @@ try {
             }
         }
         $contents = @(Get-ChildItem -LiteralPath (Join-Path $release $m) -Force)
-        if ($contents.Count -ne $files.Count) { throw "Unexpected release contents for $m." }
+        if ($contents.Count -ne $files.Count -or
+            [IO.File]::ReadAllText((Join-Path $src 'workshop.json')) -cne "{`"Title`":`"$m listing`"}" -or
+            [IO.File]::ReadAllText((Join-Path $src 'thumbnail.jpg')) -cne "art for $m") {
+            throw "Unexpected release contents or changed source listing for $m."
+        }
+        foreach ($file in 'thumbnail.jpg','workshop.json') {
+            if (Test-Path -LiteralPath (Join-Path $local "$m\$file")) { throw "Installed a Workshop listing for $m." }
+        }
         if ([IO.File]::ReadAllText((Join-Path $local "$m\settings\user.ini")) -cne "personal settings for $m") {
             throw "Local settings overwritten for $m."
         }
         # A second staging run must have observably different payloads to undo.
         [IO.File]::AppendAllText((Join-Path $src 'item.json'), "`r`n")
     }
-    Write-Host 'Passed: clean six-mod release and non-destructive local installation'
+    Write-Host "Passed: clean $($mods.Count)-mod release and non-destructive local installation"
+
+    $optionalDest = Join-Path $release $optional
+    if ([IO.Directory]::Exists($optionalDest)) { throw 'A non-default mod was staged implicitly.' }
+    $legacy = Join-Path $release "$($mods[0])\workshop.json"
+    [IO.File]::WriteAllText($legacy, '{"Title":"unsaved original"}')
+    Assert-FailedStage 'Legacy listings must not be discarded during migration' 'Move the legacy listing'
+    [IO.File]::Delete($legacy)
+    $selected = $mods[1]
+    $other = $mods[2]
+    $oldHash = Get-FixtureHash (Join-Path $release "$other\item.json")
+    & $stage @options -Mod "$optional, $selected"
+    foreach ($root in @($release, $local)) {
+        foreach ($m in @($optional, $selected)) {
+            if ((Get-FixtureHash (Join-Path $root "$m\item.json")) -ne (Get-FixtureHash (Join-Path $sandbox "$m\item.json"))) {
+                throw "Selected manifest not staged: $m."
+            }
+        }
+        if ((Get-FixtureHash (Join-Path $root "$other\item.json")) -ne $oldHash) { throw "Unselected mod changed in $root." }
+    }
+    $actual = @(Get-ChildItem -LiteralPath $optionalDest -Force)
+    if ($actual.Count -ne 3 -or "$optional.dll" -notin $actual.Name -or "$optional.pdb" -notin $actual.Name -or
+        (Test-Path -LiteralPath (Join-Path $local "$optional\workshop.json"))) {
+        throw "New staged and local folders must contain package files only."
+    }
+    & $stage @options -Mod @($other, $optional)
+    if ((Get-FixtureHash (Join-Path $release "$other\item.json")) -eq $oldHash) { throw 'Array selection not staged.' }
+    Write-Host 'Passed: explicit optional mod, comma-separated and array subsets'
+
+    foreach ($bad in @('..\outside', 'A/B', 'C:drive', 'CON', 'NUL.foo', 'tests', 'Publisher', '_WorkshopCopy', 'Mod*', '')) {
+        $options.Mod = "$selected,$bad"
+        Assert-FailedStage "Unsafe selection '$bad'" 'Unsafe mod name'
+    }
+    $options.Mod = @($selected, $selected.ToLowerInvariant())
+    Assert-FailedStage 'Duplicate selection' 'Duplicate mod name'
+    $options.Mod = 'Unknown'
+    Assert-FailedStage 'Missing optional mod manifest' 'Missing item.json'
+    $options.Mod = $optional
+    $optionalJson = Join-Path $sandbox "$optional\item.json"
+    [IO.File]::WriteAllText($optionalJson, '{"MetaData":{"DllName":"Wrong.dll"}}')
+    Assert-FailedStage 'Incorrect optional mod manifest' 'DllName mismatch'
+    [IO.File]::Copy((Join-Path $optionalDest 'item.json'), $optionalJson, $true)
+    $project = Join-Path $optionalDest "$optional.csproj"
+    [IO.File]::WriteAllText($project, '<Project />')
+    Assert-FailedStage 'Project protected from replacement' 'Refusing to replace'
+    [IO.File]::Delete($project)
+    $options.Remove('Mod')
 
     [IO.File]::Move($lastJson, "$lastJson.saved")
     Assert-FailedStage 'Missing final item.json' 'Missing item.json'
