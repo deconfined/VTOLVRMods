@@ -1,0 +1,12 @@
+{
+  "$schema": "https://gitlab.com/vtolvr-mods/ModLoader/-/raw/release/schema.json",
+  "Title": "AIM-424 Malice | Long-Range Air-to-Air Missile",
+  "Description": "Adds an AIM-424 Malice with an original model, dual-pulse motor, Pulse-2 miss protection, stratospheric loft profile, and radar/TWS/datalink support to the F/A-26B, F-45A, EF-24G and installed F-16 and F-22A mods. Raptor wing stations require F-22A Realism & Loadout Expansion. Pair with Radar Guidance Realism for unified two-way HUD datalink telemetry, mid-course retargeting, range-adaptive loft, 4D range-Doppler pitbull gating, no-IFF active seekers, and monopulse chaff rejection across AIM-120D, AIM-260A, and AIM-424. All multiplayer participants need the same mod version and aircraft.",
+  "Tags": ["host enforced"],
+  "MetaData": {
+    "DllName": "AIM424Malice.dll",
+    "AllowLoadOnStart": true,
+    "ShowOnMainList": true,
+    "DllHash": ""
+  }
+}

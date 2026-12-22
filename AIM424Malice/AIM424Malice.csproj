@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>AIM424Malice</AssemblyName>
+    <RootNamespace>AIM424Malice</RootNamespace>
+    <Version>1.3.1</Version>
+    <LangVersion>7.3</LangVersion>
+    <OutputType>Library</OutputType>
+    <Optimize>true</Optimize>
+    <DebugType>portable</DebugType>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoStdLib>true</NoStdLib>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
+    <VtolManaged>C:\Program Files (x86)\Steam\steamapps\common\VTOL VR\VTOLVR_Data\Managed</VtolManaged>
+    <ModLoaderManaged>C:\Program Files (x86)\Steam\steamapps\common\VTOL VR Mod Loader\Managed</ModLoaderManaged>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="mscorlib;netstandard;System;System.Core;Assembly-CSharp;UnityEngine;UnityEngine.CoreModule;UnityEngine.ImageConversionModule;UnityEngine.PhysicsModule;UnityEngine.ParticleSystemModule;UnityEngine.AudioModule">
+      <HintPath>$(VtolManaged)\%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony" HintPath="$(ModLoaderManaged)\0Harmony.dll" Private="false" />
+    <Reference Include="ModLoader.Framework" HintPath="$(ModLoaderManaged)\ModLoader.Framework.dll" Private="false" />
+    <None Update="item.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="ConvertMalice" Inputs="Art\AIM424.glb;tools\Convert-Malice.ps1" Outputs="$(IntermediateOutputPath)Malice.bin">
+    <Exec Command="pwsh -NoProfile -NonInteractive -File &quot;tools\Convert-Malice.ps1&quot; -OutputPath &quot;$(IntermediateOutputPath)Malice.bin&quot;" />
+  </Target>
+  <Target Name="EmbedMalice" BeforeTargets="PrepareForBuild" DependsOnTargets="ConvertMalice">
+    <ItemGroup>
+      <EmbeddedResource Include="$(IntermediateOutputPath)Malice.bin" LogicalName="AIM424Malice.Assets.Malice.bin" />
+      <FileWrites Include="$(IntermediateOutputPath)Malice.bin" />
+    </ItemGroup>
+  </Target>
+</Project>
