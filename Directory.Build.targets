@@ -1,0 +1,13 @@
+<Project>
+  <!-- Evaluated after the individual project has declared its additional Unity modules. -->
+  <ItemGroup Condition="'$(VtolMod)' == 'true'">
+    <Reference Include="mscorlib;netstandard;System;System.Core;Assembly-CSharp;UnityEngine;UnityEngine.CoreModule;$(VtolModules)" Exclude="@(Reference)">
+      <HintPath>$(VtolManaged)\%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony;ModLoader.Framework" Exclude="@(Reference)">
+      <HintPath>$(ModLoaderManaged)\%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

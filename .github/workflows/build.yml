@@ -1,0 +1,203 @@
+name: Build and release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['*/v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DEPS_REF: '937338f6384f1447b9f7eff254f93c3fb40e0d00'
+
+jobs:
+  select:
+    if: >-
+      github.repository == 'deconfined/VTOLVRMods' &&
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && !github.event.deleted &&
+        (github.ref_type != 'tag' || (github.event.created && !github.event.forced))) ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]'))
+    runs-on: windows-latest
+    outputs:
+      mods: ${{ steps.plan.outputs.mods }}
+      full: ${{ steps.plan.outputs.full }}
+      tag_mod: ${{ steps.plan.outputs.tag_mod }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select mods
+        id: plan
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          FORCED: ${{ github.event.forced }}
+        run: |
+          $paths = @()
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq 'tag') {
+            git -C source merge-base --is-ancestor HEAD refs/remotes/origin/main
+            if ($LASTEXITCODE -ne 0) { throw 'Release tags must point to a commit on main.' }
+          } elseif ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -and $env:FORCED -ne 'true' -and
+                    $env:BASE_SHA -and $env:BASE_SHA -notmatch '^0+$') {
+            # Compare the PR merge result with its base. Count both sides of a move.
+            $paths = @(git -C source -c core.quotePath=false diff --name-only --no-renames $env:BASE_SHA HEAD --)
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot determine changed paths.' }
+          }
+          $plan = & ./source/build/Select-Build.ps1 -EventName $env:GITHUB_EVENT_NAME -Ref $env:GITHUB_REF -ChangedPaths $paths
+          "mods=$(ConvertTo-Json -InputObject $plan.Mods -Compress)" >> $env:GITHUB_OUTPUT
+          "full=$($plan.Full.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "tag_mod=$($plan.TagMod)" >> $env:GITHUB_OUTPUT
+          "version=$($plan.Version)" >> $env:GITHUB_OUTPUT
+
+  build:
+    needs: select
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mod: ${{ fromJSON(needs.select.outputs.mods) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: source
+          persist-credentials: false
+
+      - name: Check out private build dependencies
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: deconfined/VTOLVR-BuildDependencies
+          ref: ${{ env.DEPS_REF }}
+          path: deps
+          ssh-key: ${{ secrets.VTOL_DEPS_SSH_KEY }}
+          persist-credentials: false
+          sparse-checkout: |
+            Game
+            Loader
+
+      - name: Build, test and package
+        shell: pwsh
+        env:
+          MOD: ${{ matrix.mod }}
+        run: ./source/Build.ps1 -Mod $env:MOD -DependenciesPath ./deps -Output ./package
+
+      - name: Validate tagged assembly and change notes
+        if: matrix.mod == needs.select.outputs.tag_mod
+        shell: pwsh
+        env:
+          MOD: ${{ matrix.mod }}
+          VERSION: ${{ needs.select.outputs.version }}
+        run: |
+          $dll = (Get-Item -LiteralPath "package/$env:MOD/$env:MOD.dll").FullName
+          $assembly = [Reflection.AssemblyName]::GetAssemblyName($dll)
+          if ("v$($assembly.Version)" -cne "$env:VERSION.0") {
+            throw "Assembly version $($assembly.Version) does not match $env:GITHUB_REF_NAME."
+          }
+          $notes = Get-Content -LiteralPath "source/$env:MOD/ChangeNotes/$env:VERSION.txt" -Raw
+          if ([string]::IsNullOrWhiteSpace($notes)) { throw 'Release notes must not be empty.' }
+
+      - name: Upload mod files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.mod }}
+          if-no-files-found: error
+          path: |
+            package/${{ matrix.mod }}/${{ matrix.mod }}.dll
+            package/${{ matrix.mod }}/${{ matrix.mod }}.pdb
+            package/${{ matrix.mod }}/item.json
+
+  workshop:
+    needs: select
+    if: needs.select.outputs.full == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: source
+          persist-credentials: false
+
+      - name: Check out private uploader reference
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: deconfined/VTOLVR-BuildDependencies
+          ref: ${{ env.DEPS_REF }}
+          path: deps
+          ssh-key: ${{ secrets.VTOL_DEPS_SSH_KEY }}
+          persist-credentials: false
+          sparse-checkout: Uploader
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Check build selection
+        run: pwsh -NoProfile -NonInteractive -File source/build/tests/Selection.ps1
+
+      - name: Build Publisher and run offline checks
+        shell: pwsh
+        run: dotnet run --project source/WorkshopRelease/tests/PublisherChecks/PublisherChecks.csproj --configuration Release "-p:UploaderDir=$env:GITHUB_WORKSPACE/deps/Uploader"
+
+      - name: Package Workshop Publisher
+        shell: pwsh
+        run: dotnet publish source/WorkshopRelease/Publisher/WorkshopPublisher.csproj --configuration Release --no-restore "-p:UploaderDir=$env:GITHUB_WORKSPACE/deps/Uploader"
+
+      - name: Upload the desktop utility without Steam libraries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: WorkshopPublisher
+          if-no-files-found: error
+          path: source/WorkshopRelease/WorkshopPublisher.exe
+
+      - name: Check staging
+        run: pwsh -NoProfile -NonInteractive -File source/WorkshopRelease/tests/Staging.ps1
+
+      - name: Check downloads
+        run: pwsh -NoProfile -NonInteractive -File source/WorkshopRelease/tests/Downloads.ps1
+
+  release:
+    needs: [select, build]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.select.outputs.tag_mod != ''
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      MOD: ${{ needs.select.outputs.tag_mod }}
+      VERSION: ${{ needs.select.outputs.version }}
+    steps:
+      - name: Check out only the tagged release notes
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.ref }}
+          path: source
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /${{ env.MOD }}/ChangeNotes/${{ env.VERSION }}.txt
+
+      - name: Download the tested mod
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.MOD }}
+          path: package
+
+      - name: Publish the new tag
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $commit = git -C source rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $commit -cne $env:GITHUB_SHA) { throw 'The release tag moved during the build.' }
+          gh release create "$env:GITHUB_REF_NAME" --verify-tag --repo "$env:GITHUB_REPOSITORY" `
+            --title "$env:GITHUB_REF_NAME" --notes-file "source/$env:MOD/ChangeNotes/$env:VERSION.txt" `
+            "package/$env:MOD.dll" "package/$env:MOD.pdb" 'package/item.json'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

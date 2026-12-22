@@ -1,0 +1,31 @@
+# Private references, diagnostics and previous independent checkouts stay local.
+/VTOLVR-BuildDependencies/
+/AAMFlightRecorder/
+/Logs/
+/.pre-monorepo*/
+/.consolidation/
+/.stage-*/
+/artifacts/
+bin/
+obj/
+*.dll
+*.pdb
+*.exe
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+.serena/
+.DS_Store
+Thumbs.db
+
+# Only source and tests belong in the Publisher directory. The subdirectories
+# named for mods are disposable packages, never the source of Workshop assets.
+/WorkshopRelease/*
+!/WorkshopRelease/Publisher/
+!/WorkshopRelease/tests/
+!/WorkshopRelease/ReleaseMods.json
+!/WorkshopRelease/GitHubRelease.ps1
+!/WorkshopRelease/stage_workshop_release.ps1

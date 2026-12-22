@@ -1,0 +1,19 @@
+<Solution>
+  <Folder Name="/Mods/">
+    <Project Path="A10RealismMod/A10RealismMod.csproj" />
+    <Project Path="AGM89SeaskimFix/AGM89SeaskimFix.csproj" />
+    <Project Path="AH94StabilityMod/AH94StabilityMod.csproj" />
+    <Project Path="AIM260JATM/AIM260JATM.csproj" />
+    <Project Path="AIM424Malice/AIM424Malice.csproj" />
+    <Project Path="CustomAircraftAdapter/CustomAircraftAdapter.csproj" />
+    <Project Path="CustomSoundsFix/CustomSoundsFix.csproj" />
+    <Project Path="F16RealismMod/F16RealismMod.csproj" />
+    <Project Path="F22RealismMod/F22RealismMod.csproj" />
+    <Project Path="IRGuidanceRealism/IRGuidanceRealism.csproj" />
+    <Project Path="RadarGuidanceRealism/RadarGuidanceRealism.csproj" />
+  </Folder>
+  <Folder Name="/Workshop/">
+    <Project Path="WorkshopRelease/Publisher/WorkshopPublisher.csproj" />
+    <Project Path="WorkshopRelease/tests/PublisherChecks/PublisherChecks.csproj" />
+  </Folder>
+</Solution>

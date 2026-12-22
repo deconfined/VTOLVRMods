@@ -1,0 +1,17 @@
+<Project>
+  <!-- Publisher and its checks are ordinary Windows desktop projects. -->
+  <PropertyGroup Condition="Exists('$(MSBuildProjectDirectory)/item.json')">
+    <VtolMod>true</VtolMod>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <OutputType>Library</OutputType>
+    <Optimize>true</Optimize>
+    <DebugType>portable</DebugType>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoStdLib>true</NoStdLib>
+    <GenerateAssemblyInfo Condition="Exists('$(MSBuildProjectDirectory)/Properties/AssemblyInfo.cs')">false</GenerateAssemblyInfo>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <VtolManaged Condition="'$(VtolManaged)' == ''">$(MSBuildProgramFiles32)\Steam\steamapps\common\VTOL VR\VTOLVR_Data\Managed</VtolManaged>
+    <ModLoaderManaged Condition="'$(ModLoaderManaged)' == ''">$(MSBuildProgramFiles32)\Steam\steamapps\common\VTOL VR Mod Loader\Managed</ModLoaderManaged>
+  </PropertyGroup>
+</Project>
