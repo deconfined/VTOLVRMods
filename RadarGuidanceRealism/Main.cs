@@ -23,7 +23,8 @@ namespace RadarGuidanceRealism
         {
             Instance = this;
             RadarGuidanceState.Cleanup();
-            Log("Awake - Pulse-Doppler MLC/MDV clutter gate active for A/A radars, TSD datalink AAMs, and active/maddog radar seekers.");
+            ModernBvrDatalink.Cleanup();
+            Log("Awake - Pulse-Doppler MLC/MDV clutter, 4D no-IFF active seekers, monopulse chaff rejection, and modern two-way BVR datalink/loft active.");
         }
 
         public override void UnLoad()
@@ -32,6 +33,7 @@ namespace RadarGuidanceRealism
                 return;
 
             Instance = null;
+            ModernBvrDatalink.Cleanup();
             RadarGuidanceState.Cleanup();
             Log("Unloading RadarGuidanceRealism.");
         }

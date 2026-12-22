@@ -1,7 +1,7 @@
 {
   "$schema": "https://gitlab.com/vtolvr-mods/ModLoader/-/raw/release/schema.json",
   "Title": "Radar Guidance Realism (Pulse-Doppler Clutter & MDV)",
-  "Description": "Adds realistic Pulse-Doppler Mainlobe Clutter (MLC) and Minimum Detectable Velocity (MDV) filtering to VTOL VR air-to-air radars and radar-guided air-to-air missiles (AIM-120, AIM-7, AIM-54, AIM-260, R-77). Prevents A/A radars, TSD datalink launches, and active/maddog AAM seekers from detecting or locking parked and taxiing aircraft on airfields or moving carrier decks, enforces true zero-Doppler look-down notch rejection with track-memory coasting, preserves spinning helicopter rotor (HERM) breakout, and leaves ground-imaging radars (AH-94 FCR, GND SAR) and anti-ship missiles completely unaffected.",
+  "Description": "Changes how VTOL VR radars and radar-guided air-to-air missiles track aircraft. Ground clutter masks parked and taxiing aircraft from air-to-air radar while compatible ground radars can still see them. Includes terrain-aware notching, track memory, helicopter rotor detection and improved chaff rejection. Active radar seekers match contacts by position and motion without a team filter, so friendly fire is possible. The AIM-120D, AIM-260A JATM and AIM-424 Malice also get shared HUD flight status, conditional mid-course retargeting and adaptive lofting. Older missiles do not gain these three features.",
   "MetaData": {
     "DllName": "RadarGuidanceRealism.dll",
     "AllowLoadOnStart": true,

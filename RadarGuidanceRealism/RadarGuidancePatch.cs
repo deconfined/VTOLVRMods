@@ -33,6 +33,17 @@ namespace RadarGuidanceRealism
         private static readonly System.Reflection.FieldInfo s_rotorVelField =
             AccessTools.Field(typeof(HelicopterRotor), "rotationVelocity");
 
+        internal static readonly AccessTools.FieldRef<Missile, RadarLockData> MissileRadarLockRef =
+            AccessTools.FieldRefAccess<Missile, RadarLockData>("<radarLock>k__BackingField");
+        internal static readonly AccessTools.FieldRef<Missile, bool> MissileActiveRef =
+            AccessTools.FieldRefAccess<Missile, bool>("active");
+        internal static readonly AccessTools.FieldRef<Missile, bool> MissileStartedRadarLookRef =
+            AccessTools.FieldRefAccess<Missile, bool>("startedRadarLook");
+        internal static readonly AccessTools.FieldRef<Missile, TacticalSituationController> MissileDatalinkTscRef =
+            AccessTools.FieldRefAccess<Missile, TacticalSituationController>("datalinkTSC");
+        internal static readonly System.Reflection.MethodInfo MissileFilterReacquireMethod =
+            AccessTools.Method(typeof(Missile), "FilterRadarReacquire", new[] { typeof(Actor) });
+
         public static void Cleanup()
         {
             s_actorCache.Clear();
@@ -70,6 +81,40 @@ namespace RadarGuidanceRealism
                        !missile.aamSearchRadar.detectShips;
 
             return true;
+        }
+
+        public static bool IsActiveRadarAam(Missile missile)
+        {
+            return IsAirToAirRadarMissile(missile) &&
+                   missile.aamSearchRadar != null &&
+                   missile.lockingRadar != null;
+        }
+
+        public static bool IsAesaOrActiveSeekerLock(LockingRadar lr)
+        {
+            if (lr == null || !IsAirToAirLockingRadar(lr))
+                return false;
+
+            if (lr.isMissile)
+                return true;
+
+            return lr.radar != null && lr.radar.freqHop;
+        }
+
+        public static float ComputeLockedTargetRadialSpeed(LockingRadar lr)
+        {
+            if (lr == null || lr.currentLock == null || lr.currentLock.actor == null)
+                return 0.0f;
+
+            Vector3 radarPos = lr.referenceTransform != null
+                ? lr.referenceTransform.position
+                : lr.transform.position;
+            Vector3 los = lr.currentLock.position - radarPos;
+            float mag = los.magnitude;
+            if (mag <= 1e-3f)
+                return 0.0f;
+
+            return Mathf.Abs(Vector3.Dot(los / mag, lr.currentLock.actor.velocity));
         }
 
         public static ClutterEvaluation EvaluateAirActor(
@@ -585,18 +630,183 @@ namespace RadarGuidanceRealism
     }
 
     /// <summary>
-    /// Prevents active/pitbull/maddog radar AAMs from snapping onto parked aircraft on airfields
-    /// or carrier decks, or reacquiring targets deep inside look-down clutter.
+    /// Configures active-radar AAMs on launch with true no-IFF active seekers:
+    /// detects both teams (Radar.DetectionTeams.Both) and disables stock team-only IFF
+    /// (RadarReacquireModes.ClosestAny). Safe deconfliction relies on the shooter's
+    /// mid-course 4D range-Doppler gate rather than a fictional missile IFF interrogator.
+    /// </summary>
+    [HarmonyPatch(typeof(Missile), nameof(Missile.Fire))]
+    internal static class Patch_Missile_Fire
+    {
+        static void Postfix(Missile __instance)
+        {
+            if (Main.Instance == null || __instance == null || !__instance.isLocal)
+                return;
+
+            if (!RadarGuidanceState.IsActiveRadarAam(__instance))
+                return;
+
+            __instance.aamSearchRadar.teamsToDetect = Radar.DetectionTeams.Both;
+            __instance.radarReacquireMode = Missile.RadarReacquireModes.ClosestAny;
+            ModernBvrDatalink.AttachOnFire(__instance);
+        }
+    }
+
+    /// <summary>
+    /// Attaches unified collimated HUD two-way datalink telemetry to HUDWeaponInfo across all
+    /// aircraft (tracks airborne AIM-120D, AIM-260A, and AIM-424 flights together).
+    /// </summary>
+    [HarmonyPatch(typeof(HUDWeaponInfo), "Awake")]
+    internal static class Patch_HUDWeaponInfo_Awake
+    {
+        static void Postfix(HUDWeaponInfo __instance)
+        {
+            if (Main.Instance == null || __instance == null)
+                return;
+
+            if (__instance.GetComponent<ModernBvrHudTelemetry>() == null)
+                __instance.gameObject.AddComponent<ModernBvrHudTelemetry>();
+        }
+    }
+
+    /// <summary>
+    /// Replaces stock 3D-only pitbull/reacquire target selection on active-radar AAMs with a
+    /// 4D range + radial-Doppler + 3D-velocity correlation gate (or strongest radar return in
+    /// maddog mode) without team IFF filtering. Invokes FilterRadarReacquire and LockingRadar.GetLock
+    /// cleanly so clutter filters and observational flight recorders continue working identically.
+    /// </summary>
+    [HarmonyPatch(typeof(Missile), "TryReacquireRadarTarget", new[] { typeof(bool) })]
+    internal static class Patch_Missile_TryReacquireRadarTarget
+    {
+        static bool Prefix(Missile __instance, bool maddog)
+        {
+            if (Main.Instance == null || __instance == null || !__instance.isLocal)
+                return true;
+
+            if (!RadarGuidanceState.IsActiveRadarAam(__instance))
+                return true;
+
+            Radar search = __instance.aamSearchRadar;
+            LockingRadar locking = __instance.lockingRadar;
+            if (search == null || !search.radarEnabled || !search.enabled || locking == null)
+                return false;
+
+            Vector3 seekerPos = __instance.transform.position;
+            Vector3 estPos = __instance.estTargetPos;
+            Vector3 estVel = __instance.estTargetVel;
+
+            Vector3 forward = Vector3.RotateTowards(
+                __instance.transform.forward,
+                estPos - seekerPos,
+                Mathf.Deg2Rad * __instance.aamSearchFov * 0.5f,
+                0.0f);
+            if (forward.sqrMagnitude > 1e-6f)
+                search.transform.rotation = Quaternion.LookRotation(forward);
+
+            bool hasDatalink = RadarGuidanceState.MissileDatalinkTscRef(__instance) != null;
+            float bestScore = float.MaxValue;
+            Actor bestActor = null;
+            Radar.DetectedUnit bestUnit = default(Radar.DetectedUnit);
+            bool hasBestUnit = false;
+
+            List<Actor> detected = search.detectedActors;
+            for (int i = 0; i < detected.Count; i++)
+            {
+                Actor cand = detected[i];
+                if (cand == null)
+                    continue;
+
+                bool passedFilter = (bool)RadarGuidanceState.MissileFilterReacquireMethod.Invoke(
+                    __instance,
+                    new object[] { cand });
+                if (!passedFilter)
+                    continue;
+
+                if (!search.detectedUnits.TryGetValue(cand, out Radar.DetectedUnit du))
+                    continue;
+
+                Vector3 candVel = du.detectedVelocity.sqrMagnitude > 1e-3f ? du.detectedVelocity : cand.velocity;
+                float score;
+                if (!PulseDopplerPhysics.ScoreActiveSeekerCandidate(
+                        seekerPos,
+                        estPos,
+                        estVel,
+                        __instance.aamSearchMaxError,
+                        maddog,
+                        hasDatalink,
+                        cand.position,
+                        candVel,
+                        du.returnSignal,
+                        out score))
+                {
+                    continue;
+                }
+
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestActor = cand;
+                    bestUnit = du;
+                    hasBestUnit = true;
+                }
+            }
+
+            if (hasBestUnit && bestActor != null && locking.GetLock(bestUnit))
+            {
+                RadarLockData currentLock = locking.currentLock;
+                Debug.Log(__instance.gameObject.name + " acquired radar target: " + bestActor.DebugName());
+                if (__instance.actor != null && bestActor.team == __instance.actor.team)
+                {
+                    Debug.LogWarning("[RadarGuidanceRealism] BLUE-ON-BLUE active seeker lock: " +
+                        __instance.gameObject.name + " locked friendly " + bestActor.DebugName() +
+                        (maddog ? " (maddog)" : " (in 4D gate)"));
+                }
+
+                __instance.fireMaddog = false;
+                RadarGuidanceState.MissileRadarLockRef(__instance) = currentLock;
+                RadarGuidanceState.MissileActiveRef(__instance) = true;
+                RadarGuidanceState.MissileStartedRadarLookRef(__instance) = false;
+                if (RadarGuidanceState.MissileDatalinkTscRef(__instance) != null)
+                {
+                    Debug.Log(" - Disabling datalink");
+                    RadarGuidanceState.MissileDatalinkTscRef(__instance) = null;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Prevents active/pitbull/maddog radar AAMs from snapping onto themselves, their launching
+    /// jet during rail separation, parked aircraft on airfields/carrier decks, or targets deep
+    /// inside look-down clutter.
     /// </summary>
     [HarmonyPatch(typeof(Missile), "FilterRadarReacquire")]
     internal static class Patch_Missile_FilterRadarReacquire
     {
         static void Postfix(Missile __instance, Actor t, ref bool __result)
         {
-            if (Main.Instance == null || !__result || t == null || t.role != Actor.Roles.Air)
+            if (Main.Instance == null || !__result || t == null)
                 return;
 
             if (!RadarGuidanceState.IsAirToAirRadarMissile(__instance))
+                return;
+
+            if (t == __instance.actor)
+            {
+                __result = false;
+                return;
+            }
+
+            if (t == __instance.launchedByActor &&
+                (Time.time - __instance.timeFired) < PulseDopplerPhysics.SeekerRailSafetySeconds)
+            {
+                __result = false;
+                return;
+            }
+
+            if (t.role != Actor.Roles.Air)
                 return;
 
             ClutterEvaluation eval = RadarGuidanceState.EvaluateAirActor(
@@ -606,6 +816,47 @@ namespace RadarGuidanceRealism
 
             if (eval.Rejected)
                 __result = false;
+        }
+    }
+
+    /// <summary>
+    /// Tightens STT range gate on modern AESA (freqHop) radars and active-radar AAM seekers
+    /// when tracking high-radial-speed targets, rejecting zero-Doppler chaff clouds outside the notch.
+    /// </summary>
+    [HarmonyPatch(typeof(LockingRadar), "get_rangeGate")]
+    internal static class Patch_LockingRadar_RangeGate
+    {
+        static void Postfix(LockingRadar __instance, ref float __result)
+        {
+            if (Main.Instance == null || __instance == null)
+                return;
+
+            if (!RadarGuidanceState.IsAesaOrActiveSeekerLock(__instance))
+                return;
+
+            float radial = RadarGuidanceState.ComputeLockedTargetRadialSpeed(__instance);
+            __result *= PulseDopplerPhysics.ComputeAesaGateScale(true, radial, false);
+        }
+    }
+
+    /// <summary>
+    /// Tightens STT Doppler velocity gate on modern AESA (freqHop) radars and active-radar AAM
+    /// seekers against high-radial-speed targets so straight-line chaff spam fails while genuine
+    /// beaming/notching + chaff remains effective.
+    /// </summary>
+    [HarmonyPatch(typeof(LockingRadar), "get_currSpeedGate")]
+    internal static class Patch_LockingRadar_CurrSpeedGate
+    {
+        static void Postfix(LockingRadar __instance, ref float __result)
+        {
+            if (Main.Instance == null || __instance == null)
+                return;
+
+            if (!RadarGuidanceState.IsAesaOrActiveSeekerLock(__instance))
+                return;
+
+            float radial = RadarGuidanceState.ComputeLockedTargetRadialSpeed(__instance);
+            __result *= PulseDopplerPhysics.ComputeAesaGateScale(true, radial, true);
         }
     }
 
