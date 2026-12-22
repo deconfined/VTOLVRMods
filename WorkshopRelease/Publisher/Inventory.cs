@@ -53,13 +53,16 @@ internal static class Inventory
                 string installed = Path.Combine(mods, name, name + ".dll");
                 if (File.Exists(installed))
                 {
-                    var version = AssemblyName.GetAssemblyName(installed).Version!;
+                    var assembly = AssemblyName.GetAssemblyName(installed);
+                    if (assembly.Name != name) throw new InvalidDataException($"Installed DLL is not {name}.");
+                    var version = assembly.Version!;
+                    var hash = package.Version == null ? null : Hash(installed);
                     string? warning = null;
                     if (package.Version != null && version != package.Version)
                         warning = $"Installed {VersionLabel(version)} is {(version > package.Version ? "newer" : "older")} than staged {VersionLabel(package.Version)}.";
-                    else if (package.Version != null && Hash(installed) != package.Sha256)
+                    else if (hash != null && hash != package.Sha256)
                         warning = "Local and staged DLLs have the same version but different SHA-256 hashes.";
-                    package = package with { Installed = version, Warning = warning };
+                    package = package with { Installed = version, InstalledHash = hash, Warning = warning };
                 }
                 if (listings != null) package = Match(package, listings);
             }

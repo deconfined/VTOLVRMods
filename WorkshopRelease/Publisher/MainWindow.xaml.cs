@@ -220,7 +220,8 @@ public partial class MainWindow : Window
                 Content = name, IsChecked = true,
                 Margin = new Thickness(4, 7, 4, 7)
             };
-            option.Click += ApprovalChanged;
+            option.Checked += ApprovalChanged;
+            option.Unchecked += ApprovalChanged;
             StageOptions.Children.Add(option);
         }
         OpenSheet(local ? "Build and stage local sources" : "Stage GitHub releases",
@@ -237,6 +238,59 @@ public partial class MainWindow : Window
                     await RefreshAsync();
                 }, writes: true);
             });
+    }
+
+    private async void SyncLocalClick(object sender, RoutedEventArgs e)
+    {
+        await RunAsync("Checking installed DLLs against GitHub releases…", async () =>
+        {
+            var review = await Task.Run(publisher.ReviewLocalSyncAsync);
+            Log($"Local DLLs: {review.Changes.Count} verified replacements, {review.Matching} matching, {review.Skipped.Count} skipped.");
+            var intro = $"{review.Mods}\nAlready matching: {review.Matching}. Only selected DLLs will be replaced. " +
+                "Keep VTOL VR closed. Settings and Steam listings are untouched.";
+            if (review.Changes.Count == 0)
+            {
+                OpenSheet("Sync local installation", intro,
+                    "No verified replacements available.\n\n" + string.Join("\n", review.Skipped));
+                return;
+            }
+
+            StageOptions.Children.Clear();
+            foreach (var change in review.Changes)
+            {
+                var option = new CheckBox
+                {
+                    Tag = change, IsChecked = !change.Downgrade, Margin = new Thickness(4, 7, 4, 7),
+                    Content = $"{change.Summary}\nSHA-256: {change.Before[..12]} → {change.After[..12]} (verified)",
+                    ToolTip = $"Installed: {change.Before}\nStaged: {change.After}"
+                };
+                System.Windows.Automation.AutomationProperties.SetName(option, "Sync " + change.Name);
+                if (change.Downgrade) option.Foreground = AllowOlder.Foreground;
+                option.Checked += ApprovalChanged;
+                option.Unchecked += ApprovalChanged;
+                StageOptions.Children.Add(option);
+            }
+            if (review.Skipped.Count > 0)
+                StageOptions.Children.Add(new TextBlock { Text = "Skipped\n" + string.Join("\n", review.Skipped),
+                    Style = (Style)FindResource("Hint"), Margin = new Thickness(4, 12, 4, 0) });
+
+            OpenSheet("Sync local installation", intro, null, "Sync selected", approved =>
+            {
+                var names = StageOptions.Children.OfType<CheckBox>().Where(box => box.IsChecked == true)
+                    .Select(box => ((LocalSync.Change)box.Tag).Name).ToArray();
+                return RunAsync("Replacing and checking local DLLs…", async () =>
+                {
+                    await Task.Run(() => review.Apply(names, approved));
+                    string summary = $"Synced and verified {names.Length} local {(names.Length == 1 ? "DLL" : "DLLs")}.";
+                    string details = string.Join("\n", review.Changes.Where(c => names.Contains(c.Name))
+                        .Select(c => $"{c.Name}   {Inventory.VersionLabel(c.Staged)}   SHA-256: {c.After[..12]}"));
+                    try { await RefreshAsync(); }
+                    catch (Exception ex) { details += $"\n\nCatalog refresh failed: {ex.Message}"; }
+                    Log(summary);
+                    OpenSheet("Local sync complete", summary, details);
+                }, writes: true);
+            });
+        });
     }
 
     private async void DryRunClick(object sender, RoutedEventArgs e) => await PrepareSelectionAsync(dryRun: true);
@@ -380,6 +434,8 @@ public partial class MainWindow : Window
         DialogText.Text = details ?? "";
         DialogText.Visibility = details == null ? Visibility.Collapsed : Visibility.Visible;
         StageScroll.Visibility = details == null ? Visibility.Visible : Visibility.Collapsed;
+        OlderPrompt.Text = details == null ? "I approve downgrading the selected newer local builds."
+            : "I approve releases older than my installed builds.";
         AllowOlder.Visibility = older ? Visibility.Visible : Visibility.Collapsed;
         AllowOlder.IsChecked = false;
         Proceed.Content = action;
@@ -391,10 +447,23 @@ public partial class MainWindow : Window
         Dismiss.Focus();
     }
 
-    private void ApprovalChanged(object sender, RoutedEventArgs e) => UpdateApproval();
-    private void UpdateApproval() => Proceed.IsEnabled =
-        (AllowOlder.Visibility != Visibility.Visible || AllowOlder.IsChecked == true) &&
-        (StageScroll.Visibility != Visibility.Visible || StageOptions.Children.OfType<CheckBox>().Any(box => box.IsChecked == true));
+    private void ApprovalChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox { Tag: LocalSync.Change { Downgrade: true } }) AllowOlder.IsChecked = false;
+        UpdateApproval();
+    }
+
+    private void UpdateApproval()
+    {
+        if (StageScroll.Visibility == Visibility.Visible)
+        {
+            var selected = StageOptions.Children.OfType<CheckBox>().Where(box => box.IsChecked == true);
+            AllowOlder.Visibility = selected.Any(box => box.Tag is LocalSync.Change { Downgrade: true })
+                ? Visibility.Visible : Visibility.Collapsed;
+            Proceed.IsEnabled = selected.Any() && (AllowOlder.Visibility != Visibility.Visible || AllowOlder.IsChecked == true);
+        }
+        else Proceed.IsEnabled = AllowOlder.Visibility != Visibility.Visible || AllowOlder.IsChecked == true;
+    }
 
     private async void ProceedClick(object sender, RoutedEventArgs e)
     {

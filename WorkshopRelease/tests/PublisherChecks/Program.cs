@@ -1,5 +1,6 @@
 using System.IO;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Security.Cryptography;
 using System.Text.Json;
 using WorkshopPublisher;
@@ -284,6 +285,96 @@ try
         "Private creation ignored workshop.json or its imported source thumbnail");
     File.Delete(file);
     Console.WriteLine("Passed: per-mod metadata, per-field drift, one-shot sync, content isolation, identity, review guards and verified image identity");
+
+    // Real managed DLLs in isolated local and staged folders. Never use the game's Mods path.
+    static void WriteDll(string path, string assemblyName, int major)
+    {
+        var builder = new PersistedAssemblyBuilder(new AssemblyName(assemblyName) { Version = new Version(major, 0, 0, 0) },
+            typeof(object).Assembly);
+        builder.DefineDynamicModule(assemblyName);
+        builder.Save(path);
+    }
+
+    string Installed(string mod) => Path.Combine(game, mod, mod + ".dll");
+    string Staged(string mod) => Path.Combine(root, mod, mod + ".dll");
+    string[] syncNames = [name, "Upgrade", "Newer", "Identical", "NotInstalled", "LocalOnly"];
+    foreach (var mod in syncNames.Skip(1))
+    {
+        var projectDir = Directory.CreateDirectory(Path.Combine(sandbox.FullName, mod)).FullName;
+        File.WriteAllText(Path.Combine(projectDir, mod + ".csproj"), "<Project />");
+        if (mod != "LocalOnly")
+        {
+            Directory.CreateDirectory(Path.Combine(root, mod));
+            WriteDll(Staged(mod), mod, 2);
+            File.WriteAllText(Path.Combine(root, mod, "item.json"), File.ReadAllText(json).Replace(name, mod));
+        }
+        File.WriteAllText(Path.Combine(projectDir, "item.json"), File.ReadAllText(json).Replace(name, mod));
+        if (mod == "NotInstalled") continue;
+        Directory.CreateDirectory(Path.Combine(game, mod));
+        if (mod == "Identical") File.Copy(Staged(mod), Installed(mod));
+        else WriteDll(Installed(mod), mod, mod == "Newer" ? 3 : 1);
+    }
+    var localFolder = Directory.CreateDirectory(Path.Combine(game, name)).FullName;
+    File.Copy(dll, Installed(name));
+    File.AppendAllText(Installed(name), "local development build");
+    var localSettings = Path.Combine(Directory.CreateDirectory(Path.Combine(localFolder, "settings")).FullName, "pilot.ini");
+    string[] keep = [localSettings, Path.Combine(localFolder, "item.json"), Path.Combine(localFolder, name + ".pdb"),
+        Path.Combine(localFolder, "other.dll")];
+    foreach (var path in keep) File.WriteAllText(path, "local:" + Path.GetFileName(path));
+
+    IReadOnlyList<Package> LocalCatalog() => Inventory.Scan(root, game, syncNames, "Offline", null).Packages;
+    var beforeSync = LocalCatalog();
+    string Asset(Package p, string? tag = null, bool draft = false, bool prerelease = false, string? otherFile = null) =>
+        JsonSerializer.Serialize(new { tag_name = tag ?? $"{p.Name}/{Inventory.VersionLabel(p.Version!)}", draft, prerelease,
+            assets = new[] { new { name = otherFile ?? p.Name + ".dll", digest = "sha256:" + p.Sha256.ToLowerInvariant() } } });
+    var releaseInfo = string.Join("\n", beforeSync.Where(p => p.Version != null).Select(p => Asset(p)));
+    var review = LocalSync.Review(root, game, beforeSync, releaseInfo);
+    Expect(review.Changes.Select(c => c.Name).SequenceEqual([name, "Upgrade", "Newer"]) && review.Matching == 1 &&
+        review.Changes.Single(c => c.Downgrade).Name == "Newer" && new ProjectRow(beforeSync[0], true, () => {}, null).Mismatch,
+        "Review must find equal-version hash differences, upgrades and downgrades without adding absent or unstaged mods");
+    foreach (var evidence in new[] { "", Asset(beforeSync[0], tag: "Other/v1.0.0"), Asset(beforeSync[0], tag: name + "/v9.0.0"),
+        Asset(beforeSync[0], draft: true), Asset(beforeSync[0], prerelease: true), Asset(beforeSync[0], otherFile: "Other.dll"),
+        Asset(beforeSync[0] with { Sha256 = new string('0', 64) }) })
+    {
+        var unavailable = LocalSync.Review(root, game, beforeSync, evidence);
+        Expect(unavailable.Changes.Count == 0 && unavailable.Skipped.Any(s => s.Contains("not verified")),
+            "Unverified, unpublished or wrong-version DLL offered for sync");
+        Reject(() => unavailable.Apply([name], true), "verified local");
+    }
+
+    var oldLocal = Inventory.Hash(Installed(name));
+    var newerLocal = Inventory.Hash(Installed("Newer"));
+    Reject(() => review.Apply([name, "Newer"], false), "downgrade approval");
+    Expect(Inventory.Hash(Installed("Newer")) == newerLocal && Inventory.Hash(Installed(name)) == oldLocal,
+        "An unapproved downgrade changed local files");
+    var cleanUpgrade = File.ReadAllBytes(Staged("Upgrade"));
+    File.AppendAllText(Staged("Upgrade"), "changed after review");
+    Reject(() => review.Apply([name, "Upgrade"], false), "staged DLL changed");
+    Expect(Inventory.Hash(Installed(name)) == oldLocal, "A changed staged file allowed a partial sync");
+    File.WriteAllBytes(Staged("Upgrade"), cleanUpgrade);
+
+    File.AppendAllText(Installed("Upgrade"), "new local edits after review");
+    var editedUpgrade = Inventory.Hash(Installed("Upgrade"));
+    Reject(() => review.Apply([name, "Upgrade"], false), "installed DLL changed");
+    Expect(Inventory.Hash(Installed(name)) == oldLocal && Inventory.Hash(Installed("Upgrade")) == editedUpgrade,
+        "A stale local DLL was overwritten or an earlier replacement wasn't rolled back");
+
+    var retry = LocalSync.Review(root, game, LocalCatalog(), releaseInfo);
+    using (File.Open(Installed("Upgrade"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        Reject(() => retry.Apply([name, "Upgrade"], false), "Could not replace Upgrade.dll");
+    Expect(Inventory.Hash(Installed(name)) == oldLocal && Inventory.Hash(Installed("Upgrade")) == editedUpgrade,
+        "A locked DLL left a partial installation");
+    retry.Apply([name, "Upgrade"], false);
+    Expect(Inventory.Hash(Installed(name)) == local.Sha256 && Inventory.Hash(Installed("Upgrade")) == Inventory.Hash(Staged("Upgrade")) &&
+        Inventory.Hash(Installed("Newer")) == newerLocal && !Directory.Exists(Path.Combine(game, "NotInstalled")) &&
+        keep.All(path => File.ReadAllText(path) == "local:" + Path.GetFileName(path)), "Local sync changed the wrong files");
+    var downgrade = LocalSync.Review(root, game, LocalCatalog(), releaseInfo);
+    Expect(downgrade.Changes.Single().Name == "Newer", "Already synced DLLs were offered again");
+    downgrade.Apply(["Newer"], true);
+    Expect(Inventory.Hash(Installed("Newer")) == Inventory.Hash(Staged("Newer")) &&
+        LocalSync.Review(root, game, LocalCatalog(), releaseInfo).Changes.Count == 0 &&
+        !Directory.EnumerateFileSystemEntries(game, ".*").Any(), "Approved downgrade failed or left temporary files");
+    Console.WriteLine("Passed: verified local sync, no-op, selection, settings, downgrade consent and rollback after stale review");
 
     var journal = new PublishingJournal(sandbox.FullName, 44);
     using var gate = journal.Lock();

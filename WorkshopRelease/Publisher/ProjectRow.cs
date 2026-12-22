@@ -33,7 +33,7 @@ internal sealed class ProjectRow : INotifyPropertyChanged
     public string Status => Package.State.ToString();
     public string Staged => Package.Version?.ToString() ?? "—";
     public string Installed => (Package.Installed?.ToString() ?? "—") + (Mismatch ? "  !" : "");
-    public bool Mismatch => Package.Version != null && Package.Installed != null && Package.Version != Package.Installed;
+    public bool Mismatch => Package.LocalMismatch;
     public string? Notice { get; }
     public bool HasNotice => Notice != null;
 

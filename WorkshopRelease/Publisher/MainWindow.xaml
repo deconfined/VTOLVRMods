@@ -90,21 +90,23 @@
             </Grid.RowDefinitions>
             <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="22,15">
                 <DockPanel>
-                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
-                        <Button x:Name="VerifyButton" Content="Verify uploads" Click="VerifyClick" Margin="0,0,9,0"/>
-                        <Button x:Name="StageButton" Content="Stage from GitHub…" Click="StageClick" Margin="0,0,9,0"/>
-                        <Button x:Name="LocalStageButton" Content="Build &amp; stage locally…" Click="StageClick" Margin="0,0,9,0"/>
-                        <Button Content="Refresh" Click="RefreshClick"/>
-                    </StackPanel>
                     <Border Background="{StaticResource Accent}" Width="44" Height="44" CornerRadius="10" Margin="0,0,13,0">
                         <Path Fill="White" Data="M 0,15 L 28,1 L 18,29 L 13,18 L 23,7 L 11,16 Z"
                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
-                    <StackPanel>
+                    <StackPanel MaxWidth="260" Margin="0,0,12,0" VerticalAlignment="Center">
                         <TextBlock Text="Workshop Publisher" FontSize="22" FontWeight="SemiBold"/>
                         <TextBlock x:Name="Account" Text="VTOL VR" FontSize="13" Foreground="{StaticResource Muted}"
                                    TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     </StackPanel>
+                    <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button x:Name="VerifyButton" Content="Verify uploads" Click="VerifyClick" Margin="0,3,9,3"/>
+                        <Button x:Name="StageButton" Content="Stage from GitHub…" Click="StageClick" Margin="0,3,9,3"/>
+                        <Button x:Name="LocalStageButton" Content="Build &amp; stage locally…" Click="StageClick" Margin="0,3,9,3"/>
+                        <Button x:Name="SyncLocalButton" Content="Sync local installation…" Click="SyncLocalClick" Margin="0,3,9,3"
+                                ToolTip="Review installed DLLs that differ from staged GitHub releases. No Steam uploads."/>
+                        <Button Content="Refresh" Click="RefreshClick" Margin="0,3"/>
+                    </WrapPanel>
                 </DockPanel>
             </Border>
 
@@ -336,8 +338,9 @@
                     <DockPanel DockPanel.Dock="Bottom" Margin="0,15,0,0">
                         <Button x:Name="Proceed" DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="ProceedClick" Margin="9,0,0,0"/>
                         <Button x:Name="Dismiss" DockPanel.Dock="Right" Click="DismissClick"/>
-                        <CheckBox x:Name="AllowOlder" Foreground="#90410A" VerticalAlignment="Center" Click="ApprovalChanged">
-                            <TextBlock Text="I approve releases older than my installed builds." TextWrapping="Wrap"/>
+                        <CheckBox x:Name="AllowOlder" Foreground="#90410A" VerticalAlignment="Center"
+                                  Checked="ApprovalChanged" Unchecked="ApprovalChanged">
+                            <TextBlock x:Name="OlderPrompt" TextWrapping="Wrap"/>
                         </CheckBox>
                     </DockPanel>
                     <Grid>

@@ -9,6 +9,7 @@ namespace WorkshopPublisher;
 
 internal sealed class ReleaseSource
 {
+    private const string Releases = "repos/deconfined/VTOLVRMods/releases";
     private readonly string root;
     public IReadOnlyList<string> ReleaseNames { get; }
 
@@ -71,6 +72,13 @@ internal sealed class ReleaseSource
 
     private sealed record Release(string tag_name, string? body, bool draft, bool prerelease);
 
+    // One paginated inventory for the batch. Keep all stable versions so a staged
+    // release is checked against its own tag, not a newer build of the same mod.
+    internal Task<string> ReleaseAssetsAsync() => RunAsync("gh",
+        ["api", $"{Releases}?per_page=100", "--paginate", "--jq",
+            ".[] | {tag_name, draft, prerelease, assets: [.assets[] | {name, digest}]} | @json"],
+        TimeSpan.FromMinutes(1));
+
     public async Task<string> NotesAsync(Package package)
     {
         if (package.Version is not { } version) return "";
@@ -90,7 +98,7 @@ internal sealed class ReleaseSource
         try
         {
             var releaseTag = $"{package.Name}/{tag}";
-            var endpoint = $"repos/deconfined/VTOLVRMods/releases/tags/{Uri.EscapeDataString(releaseTag)}";
+            var endpoint = $"{Releases}/tags/{Uri.EscapeDataString(releaseTag)}";
             var json = await RunAsync("gh", ["api", endpoint], TimeSpan.FromSeconds(15));
             return ReleaseNotes(package.Name, tag, json);
         }

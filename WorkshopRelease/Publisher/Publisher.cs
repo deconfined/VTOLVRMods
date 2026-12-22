@@ -29,6 +29,14 @@ internal sealed class Publisher : IDisposable
 
     public Task StageAsync(IReadOnlyList<string> names, bool local, Action<string> log) => releases.StageAsync(names, local, log);
 
+    public async Task<LocalSync> ReviewLocalSyncAsync()
+    {
+        LocalSync.RequireGameClosed();
+        var catalog = Inventory.Scan(Root, mods, ReleaseNames, "Local", null);
+        var assets = catalog.Packages.Any(p => p.LocalMismatch) ? await releases.ReleaseAssetsAsync() : "";
+        return LocalSync.Review(Root, mods, catalog.Packages, assets);
+    }
+
     public async Task<string> NotesAsync(Package package)
     {
         if (package.Version == null) return "";

@@ -13,10 +13,12 @@ internal sealed record Package(string Name, string Title, string Description, Ve
     Version? Installed, State State, Listing? Listing, string? Warning, string? BlockReason,
     string? Preview, string[] Tags, string Sha256, string Md5, string Metadata, string Fingerprint,
     string? DescriptionPath = null, ListingSource? Source = null, ListingFields Changes = ListingFields.None,
-    State? ContentState = null)
+    State? ContentState = null, string? InstalledHash = null)
 {
     public bool CanUpdate => State is State.Changed or State.Current or State.Unverified;
     public bool IsOlder => Installed != null && Version != null && Version < Installed;
+    public bool LocalMismatch => Version != null && Installed != null &&
+        (Version != Installed || (InstalledHash != null && InstalledHash != Sha256));
     public bool ListingChangeOnly => Changes != ListingFields.None && ContentState != State.Changed;
 
     internal bool SameRevision(Package other) => Fingerprint == other.Fingerprint && Source == other.Source &&
