@@ -1,0 +1,4 @@
+v1.0.0 — Initial release
+
+- Added adjustable center-stick travel, smoother control response and stronger stability assistance.
+- Added attitude hold, low-speed heading hold and compensation for roll and yaw as collective changes.

@@ -1,0 +1,6 @@
+v2.0.4 — Guidance, jamming and HUD fixes
+
+- Fixed GBU-54 laser tracking and restored the GBU-53 mode selector on EQUIP/SMS. Corrected release checks for stationary TSD targets.
+- Fixed repeated Viper Shield DRFM restarts while jamming the same threat.
+- Moved the target and EW readouts below the weapon count so they no longer overlap the altitude tape.
+- Corrected GPS-S coordinates on the ground radar page.

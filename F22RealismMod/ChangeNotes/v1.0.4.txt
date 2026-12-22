@@ -1,0 +1,10 @@
+v1.0.4 — Auto-GCAS Handoff and Cockpit Display Fixes
+
+This patch gives the fixes already included in the v1.0.3 GitHub build a distinct version number.
+
+- Auto-GCAS: Control returns smoothly to the pilot after recovery. Automatic control inputs and warnings no longer linger.
+- TSD Labels: The mod no longer overwrites existing L3 button labels.
+- Mod Reloads: Unloading the mod restores the original cockpit pages and loadout layout. Reloading no longer causes duplicate updates or leaves old display graphics in place.
+
+What's Changed
+- Release v1.0.4 — Auto-GCAS Handoff and Cockpit Display Fixes

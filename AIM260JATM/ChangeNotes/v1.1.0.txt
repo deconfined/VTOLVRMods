@@ -1,0 +1,7 @@
+v1.1.0 — Standalone AIM-260A JATM
+
+- Adds the JATM to compatible F/A-26B, F-45A, EF-24G and F-16 stations. Single and dual options follow the aircraft's AMRAAM racks.
+- Upgrades the F-22A's existing JATM racks in place instead of adding duplicate loadout entries. Use F22RealismMod v1.1.0 for the additional wing stations.
+- Includes an original wingless model and a dual-pulse motor. The in-game performance is a gameplay interpretation, not a reproduction of classified specifications.
+- Pair with Radar Guidance Realism v1.2.0 for shared HUD status, conditional retargeting and adaptive lofting.
+- Multiplayer participants need the same mod version and compatible aircraft.

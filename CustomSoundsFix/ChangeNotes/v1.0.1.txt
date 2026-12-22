@@ -1,0 +1,9 @@
+v1.0.1 — Warning Tones & Voice Pack Reloads
+
+This patch gives the fixes already included in the v1.0.0 GitHub build a distinct version number.
+
+- Warning Tones: When a voice pack omits an optional clip, the original warning tone and its loop setting stay intact. The fix also leaves other audio replacements in place.
+- Voice Pack Reloads: The fix checks which voice pack is active after a reload instead of relying on the previous selection.
+
+What's Changed
+- Release v1.0.1 — Warning Tones & Voice Pack Reloads

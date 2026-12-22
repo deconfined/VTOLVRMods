@@ -1,0 +1,5 @@
+v1.0.0 — What's Changed
+- Keep live Unity component state independent across restarts
+
+New Contributors
+- @deconfined made their first contribution in https://github.com/deconfined/AGM89SeaskimFix/pull/1

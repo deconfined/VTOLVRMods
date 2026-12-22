@@ -1,0 +1,5 @@
+v1.1.0 — External datalink fixes and standalone JATM support
+
+- Fixed the F-22A's external AIM-120D and AIM-260 racks inheriting the wrong datalink setting. Single and dual racks now use the selected missile's datalink permission without changing rack capacity.
+- Moved the AIM-260A model and performance upgrades to the standalone AIM260JATM mod. Install it for the upgraded JATM on the Raptor's existing internal and external stations.
+- Without AIM260JATM, the Raptor keeps its base AIM-260. The F-22A realism mod still provides the four external stations and AIM-9X upgrades.

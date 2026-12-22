@@ -1,0 +1,3 @@
+v1.0.3 — HarmonyX Startup Patch Fix
+
+- Custom Aircraft Patching: Replaced out PlayerVehicle __state on VTResources.SetupExternalVehicle with a thread-local scope stack so HarmonyX no longer throws PlatformNotSupportedException (System.Reflection.Emit.ILGeneration) on VTOL VR Mod Loader's Mono runtime—restoring patching for CustomAircraftAdapter and all downstream custom aircraft realism mods (F22RealismMod, F16RealismMod, A10RealismMod).

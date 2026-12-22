@@ -1,0 +1,7 @@
+v1.3.1 — AIM-424 Malice
+
+- Adds the Malice as a separate heavy air-to-air store on supported F/A-26B, F-45A, EF-24G, F-16 and F-22A stations. Existing AMRAAM and Phoenix options stay available.
+- Includes an original model, single-round racks, a dual-pulse motor and radar, TWS and datalink support. In-game performance and markings are interpretations for VTOL VR.
+- The F-22A's external stations require F22RealismMod. The Viper Mini-SMS displays 424 with F16RealismMod.
+- Shared HUD status, conditional retargeting and adaptive lofting now come from Radar Guidance Realism v1.2.0, avoiding duplicate displays.
+- Multiplayer participants need the same mod version and compatible aircraft.

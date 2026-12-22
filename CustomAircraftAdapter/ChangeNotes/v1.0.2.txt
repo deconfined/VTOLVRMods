@@ -1,0 +1,10 @@
+v1.0.2 — Aircraft Slot and Workshop Compatibility Fixes
+
+This patch gives the fixes already included in the v1.0.1 GitHub build a distinct version number.
+
+- Mission Slots: The adapter leaves existing custom aircraft and helicopter slots untouched. Only the host can convert eligible donor slots in PvE.
+- Workshop Compatibility: The adapter rescans Workshop content and recognizes aircraft that finish loading later, improving compatibility with other mods.
+- Loadout and Cockpit Displays: Equip and Detach are enabled only when the action is available. MFDs no longer shift position when the mod reloads.
+
+What's Changed
+- Release v1.0.2 — Aircraft Slot and Workshop Compatibility Fixes

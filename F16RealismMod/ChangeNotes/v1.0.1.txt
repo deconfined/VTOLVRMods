@@ -1,0 +1,10 @@
+v1.0.1 — Smoother Auto-GCAS Handoff and Reload Fixes
+
+This patch gives the fixes already included in the v1.0.0 GitHub build a distinct version number.
+
+- Auto-GCAS recovery: Control returns to the pilot more smoothly after recovery.
+- Disabling or unloading the mod: Auto-GCAS warnings and HUD cues clear, and the system stops applying control inputs.
+- Aircraft reload: Reloading the aircraft restores the original menu labels and equipment.
+
+What's Changed
+- Release v1.0.1 — Smoother Auto-GCAS Handoff and Reload Fixes

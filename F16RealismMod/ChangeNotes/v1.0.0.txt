@@ -1,0 +1,5 @@
+v1.0.0 — What's Changed
+- Restore F-16 controls, menu state and callbacks across reloads
+
+New Contributors
+- @deconfined made their first contribution in https://github.com/deconfined/F16RealismMod/pull/1

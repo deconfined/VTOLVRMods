@@ -1,0 +1,12 @@
+{
+  "WorkshopId": null,
+  "Title": "Radar Guidance Realism (Pulse-Doppler Clutter & MDV)",
+  "Description": "Changes how VTOL VR radars and radar-guided air-to-air missiles track aircraft. Ground clutter masks parked and taxiing aircraft from air-to-air radar while compatible ground radars can still see them. Includes terrain-aware notching, track memory, helicopter rotor detection and improved chaff rejection. Active radar seekers match contacts by position and motion without a team filter, so friendly fire is possible. The AIM-120D, AIM-260A JATM and AIM-424 Malice also get shared HUD flight status, conditional mid-course retargeting and adaptive lofting. Older missiles do not gain these three features.",
+  "Tags": [
+    "Weapon",
+    "Multiplayer Compatible",
+    "Host Enforced"
+  ],
+  "Visibility": "Private",
+  "Thumbnail": "thumbnail.jpg"
+}

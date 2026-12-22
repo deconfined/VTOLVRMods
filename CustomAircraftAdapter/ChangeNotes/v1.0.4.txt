@@ -1,0 +1,4 @@
+v1.0.4 — Selectable aircraft in multiplayer
+
+- Keep the mission’s original aircraft and slots. Use Select Spawn on an eligible fixed-wing PvE slot to choose a loaded F-22A, F-16 or A-10D instead.
+- Alternate aircraft share the original pad or carrier bay, with the same selection order on the host and clients.

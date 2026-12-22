@@ -1,0 +1,7 @@
+v1.0.0 — IR Guidance Realism
+
+- Replaces the older IR Sun Lock mod. Disable the standalone IRSunLock if you still have it installed.
+- Adds solar interference and sunlight reflected from water, with different responses across seeker generations.
+- Aircraft heat signatures vary with viewing angle and speed. Clouds, rain and fog affect infrared visibility.
+- Flares change intensity as they burn. Seekers also account for movement and background clutter instead of treating every heat source equally.
+- Applies to compatible stock and custom aircraft without replacing their assets.

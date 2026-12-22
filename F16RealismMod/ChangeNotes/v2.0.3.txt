@@ -1,0 +1,6 @@
+v2.0.3 — StormBreaker modes and cockpit fixes
+
+- Added MMW, GPS, LASER and DUMB selections to the GBU-53 and a mode indicator on Mini-SMS.
+- Restored the EW page, automatic jamming and the green ECM XMIT lamp after a startup error.
+- Restricted engine changes to parked aircraft. Reduced target-label clutter on the HUD and helmet display.
+- Fixed the IRST pod showing a count of zero.

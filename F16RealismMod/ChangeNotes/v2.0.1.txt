@@ -1,0 +1,4 @@
+v2.0.1 — Viper Shield indicators and ARAD selection
+
+- Added a green ECM transmit light and an EW XMIT readout on the HUD.
+- Synchronized emitter selection between ARAD and TSD. Inspecting a non-emitting contact on the TSD keeps the current ARAD selection.

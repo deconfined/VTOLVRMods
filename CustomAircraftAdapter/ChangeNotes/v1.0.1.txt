@@ -1,0 +1,5 @@
+v1.0.1 — What's Changed
+- Preserve native lobby slots and isolate Workshop and cockpit changes
+
+New Contributors
+- @deconfined made their first contribution in https://github.com/deconfined/CustomAircraftAdapter/pull/1

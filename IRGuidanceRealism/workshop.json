@@ -1,0 +1,12 @@
+{
+  "WorkshopId": null,
+  "Title": "IR Guidance Realism",
+  "Description": "Comprehensive infrared seeker and guidance realism overhaul for VTOL VR. Features seeker-generation tiered solar IR locking and sun-spoofing (SWIR AIM-9E through modern IIR AIRS-T and AIM-9X), specular solar glint off open water, realistic airframe nozzle aspect masking with supersonic Mach aerodynamic skin heating, continuous OverCloud cloud/rain/fog/altitude IR attenuation, MTV flare burn-phase curves with kinematic velocity-gate IRCCM, and look-down sunlit terrain clutter versus cold-sky contrast. Fully compatible with custom aircraft mods such as F22RealismMod.",
+  "Tags": [
+    "Weapon",
+    "Multiplayer Compatible",
+    "Host Enforced"
+  ],
+  "Visibility": "Private",
+  "Thumbnail": "thumbnail.jpg"
+}

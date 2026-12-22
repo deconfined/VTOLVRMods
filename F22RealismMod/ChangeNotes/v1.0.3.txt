@@ -1,0 +1,5 @@
+v1.0.3 — What's Changed
+- Restore F-22 controls, prefabs and display state on unload
+
+New Contributors
+- @deconfined made their first contribution in https://github.com/deconfined/F22RealismMod/pull/1

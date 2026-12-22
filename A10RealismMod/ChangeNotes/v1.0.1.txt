@@ -1,0 +1,10 @@
+v1.0.1 — Aircraft Reload and Equipment Swap Fixes
+
+This patch gives the fixes already included in the v1.0.0 GitHub build a distinct version number.
+
+- Aircraft settings: Reloading the aircraft or uninstalling the mod restores the original menu options and engine settings.
+- Equipment swaps: Swapping out equipment removes the extra zoom step.
+- Re-enabling the mod: Old menu entries no longer linger, and updates no longer run twice.
+
+What's Changed
+- Release v1.0.1 — Aircraft Reload and Equipment Swap Fixes

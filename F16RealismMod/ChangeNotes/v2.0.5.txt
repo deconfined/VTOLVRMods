@@ -1,0 +1,4 @@
+v2.0.5 — StormBreaker target selection
+
+- MMW no longer follows an unrelated laser spot. Select LASER explicitly to follow a laser designation.
+- A TGP ground point left over from a previous strike no longer overrides a newly selected TSD or GPS target.

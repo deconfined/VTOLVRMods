@@ -1,0 +1,5 @@
+v1.0.0 — What's Changed
+- Preserve stock audio for partial voice packs and rebind on reload
+
+New Contributors
+- @deconfined made their first contribution in https://github.com/deconfined/CustomSoundsFix/pull/1

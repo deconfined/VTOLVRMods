@@ -1,0 +1,4 @@
+v2.0.2 — Mini-SMS corrections
+
+- Fixed GBU-39 racks being labeled 9X and HTS pods being labeled 88C.
+- Moved the gun count and CFT/CAT indicators away from the curved bezel. Moved ADI clear of the wingtip label.

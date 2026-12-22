@@ -1,0 +1,7 @@
+v2.0.0 — Block 70/72 avionics and loadout update
+
+- Added the APG-83 radar with AIR and GND modes, LPI, GPS-S and targeting pod handoff.
+- Added internal Viper Shield electronic warfare, the TSD and the Mini-SMS stores display. Use the ADI button to restore the backup instruments.
+- Added the optional Legion IRST pod, conformal tanks at E12 and a choice of Block 70 or 72 engine.
+- Expanded weapon options with IRIS-T, GBU-54 and AGM-88E. Updated datalink and helmet cueing.
+- Added collision avoidance and deep-stall recovery.

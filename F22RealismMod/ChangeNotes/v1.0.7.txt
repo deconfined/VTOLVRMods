@@ -1,0 +1,5 @@
+v1.0.7 — Gun alignment, radar controls and ground locks
+
+- Centered the M61A2 reticle and aligned the gun and tracers with it.
+- Fixed manual AIR radar locks dropping when TSD POINT was off. Restored HEAD and BORE in AIR mode.
+- AIM-120 and AIM-260 launches now reject surface radar locks while keeping airborne radar and TSD targets available.

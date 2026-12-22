@@ -1,0 +1,7 @@
+v1.0.0 — Pulse-Doppler ground clutter and radar track memory
+
+- Air-to-air radar searches, locks and missile seekers now filter out parked and slowly taxiing aircraft, including aircraft on moving carrier decks.
+- A TSD or datalink designation on a parked aircraft no longer grants launch authority for a radar-guided air-to-air missile.
+- Parked aircraft, including static mission aircraft without flight data, can appear as surface contacts on compatible ground radars.
+- Terrain and sea clutter can break an established track after a short period of track memory. The same crossing motion against clear sky does not trigger the clutter filter.
+- Spinning helicopter rotors can produce a detectable return even when the helicopter is hovering. Cold, parked helicopters stay masked.

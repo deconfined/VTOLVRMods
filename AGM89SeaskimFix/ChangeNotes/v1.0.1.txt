@@ -1,0 +1,10 @@
+v1.0.1 — Busy Sessions & Restart Cleanup
+
+This patch gives the fixes already included in the v1.0.0 GitHub build a distinct version number.
+
+- Busy Sessions: Tracking more than 128 game objects no longer resets all active state.
+- Session Cleanup: The mod clears leftover session data on restart or unload.
+- Compatibility Warnings: The mod no longer repeats the same warning on incompatible game versions.
+
+What's Changed
+- Release v1.0.1 — Busy Sessions & Restart Cleanup

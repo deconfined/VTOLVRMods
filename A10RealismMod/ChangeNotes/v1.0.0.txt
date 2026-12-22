@@ -1,0 +1,5 @@
+v1.0.0 — What's Changed
+- Make A-10 menu and engine changes reversible across aircraft reloads
+
+New Contributors
+- @deconfined made their first contribution in https://github.com/deconfined/A10RealismMod/pull/1

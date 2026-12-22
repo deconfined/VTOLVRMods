@@ -1,0 +1,21 @@
+v1.2.0 — Active radar seekers, friendly fire and missile status on the HUD
+
+Changes since v1.0.0
+
+- Friendly fire is possible. Active radar missiles no longer use team labels to exclude friendly aircraft. A friendly can be acquired when the seeker takes over or searches again. Friendly locks are logged in Player.log.
+- Guided shots use 4D range-Doppler matching. The seeker compares each contact's position and motion with the predicted track instead of simply choosing the nearest contact. This helps distinguish aircraft crossing close together.
+- Missiles launched without an assigned target (maddog) favor the strongest eligible return, regardless of team. The missile ignores itself and briefly ignores the aircraft that launched it.
+- Frequency-hopping radars and active missile seekers are less likely to follow chaff when the tracked aircraft is moving quickly toward or away from them. Chaff can still be effective near the Doppler notch.
+
+AIM-120D, AIM-260A JATM and AIM-424 Malice
+
+- A shared HUD readout shows up to four of your missiles, sorted by estimated time to impact. A separate count shows any additional missiles in flight.
+- DL means datalink, RTG means retargeted, ACT means the seeker has its own lock, HOJ means home-on-jam, and INS means no active datalink. P2 indicates a second pulse in reserve; an asterisk marks it burning on supported missiles.
+- Before the seeker takes over, a linked missile can switch to the eligible hostile aircraft selected on your TSD if its original target is destroyed or the track is lost. Selecting another contact alone does not redirect a valid shot.
+- Each missile type now adjusts its climb to the range and altitude, then levels out as it approaches the target or goes active.
+- The AIM-120C, AIM-54 and AIM-7 do not gain the new HUD, retargeting or loft features. The shared radar changes still apply where supported.
+
+Also included from v1.0.0
+
+- Air-to-air radar and datalink targeting filter parked and slowly taxiing aircraft, including those on moving carrier decks. Parked aircraft can still appear on compatible ground radars.
+- Radar tracks can coast briefly through terrain or sea clutter before dropping. Spinning rotors can keep hovering helicopters visible.
