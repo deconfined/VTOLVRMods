@@ -37,7 +37,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       mods: ${{ steps.plan.outputs.mods }}
-      full: ${{ steps.plan.outputs.full }}
+      publisher: ${{ steps.plan.outputs.publisher }}
       tag_mod: ${{ steps.plan.outputs.tag_mod }}
       version: ${{ steps.plan.outputs.version }}
     steps:
@@ -47,7 +47,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select mods
+      - name: Select build targets
         id: plan
         shell: pwsh
         env:
@@ -66,7 +66,7 @@ jobs:
           }
           $plan = & ./source/build/Select-Build.ps1 -EventName $env:GITHUB_EVENT_NAME -Ref $env:GITHUB_REF -ChangedPaths $paths
           "mods=$(ConvertTo-Json -InputObject $plan.Mods -Compress)" >> $env:GITHUB_OUTPUT
-          "full=$($plan.Full.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "publisher=$($plan.Publisher.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "tag_mod=$($plan.TagMod)" >> $env:GITHUB_OUTPUT
           "version=$($plan.Version)" >> $env:GITHUB_OUTPUT
 
@@ -129,7 +129,7 @@ jobs:
 
   workshop:
     needs: select
-    if: needs.select.outputs.full == 'true'
+    if: needs.select.outputs.publisher == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

@@ -8,11 +8,12 @@ $pr = 'refs/pull/12/merge'
 $tag = "refs/tags/$second/v1.12.3"
 
 function Assert-Plan([string]$EventName, [string]$Ref, [string[]]$Paths, [string[]]$Expected,
-                     [bool]$Full, [string]$TagMod = '', [string]$Version = '') {
+                     [bool]$Publisher, [string]$TagMod = '', [string]$Version = '') {
     $plan = & $select -EventName $EventName -Ref $Ref -ChangedPaths $Paths
     if ($plan.Mods -isnot [array] -or $plan.Mods.Count -ne $Expected.Count -or
         ($plan.Mods -join ',') -cne ($Expected -join ',') -or
-        $plan.Full -ne $Full -or $plan.TagMod -cne $TagMod -or $plan.Version -cne $Version) {
+        $plan.Publisher -isnot [bool] -or $plan.Publisher -ne $Publisher -or
+        $plan.TagMod -cne $TagMod -or $plan.Version -cne $Version) {
         throw "Unexpected plan for $EventName $Ref [$Paths]: $($plan | ConvertTo-Json -Compress)"
     }
 }
@@ -25,14 +26,27 @@ Assert-Plan pull_request $pr ($listing + @('README.md', "$second/Main.cs")) @($s
 Assert-Plan push $main @('AGENTS.md', "$second/workshop.json", "$first/item.json") @($first) $false
 Assert-Plan push $main @("$first/thumbnail.png", 'AIM260JATM/Art/Textures/JATM_BaseColor.png') @('AIM260JATM') $false
 Assert-Plan push $main @("$first/Art/thumbnail.png", "$second/ChangeNotes/check.ps1") @($first, $second) $false
-Assert-Plan push $main ($listing + 'Directory.Build.targets') $all $true
+Assert-Plan push $main ($listing + 'Directory.Build.targets') $all $false
 Assert-Plan push $tag @("$second/ChangeNotes/v1.12.3.txt") @($second) $false $second 'v1.12.3'
 Assert-Plan workflow_dispatch $main $listing $all $true
 Assert-Plan push $main @("$second/Main.cs", "$second/tests/check.ps1") @($second) $false
 Assert-Plan pull_request $pr @("$second/old.cs", "$first/new.cs") @($first, $second) $false
 Assert-Plan push $main @() $all $true
-Assert-Plan push $main @("$first/Main.cs", 'Directory.Build.props') $all $true
+Assert-Plan push $main @("$first/Main.cs", 'Directory.Build.props') $all $false
+Assert-Plan push $main @('Build.ps1') $all $false
+Assert-Plan push $main @($all | ForEach-Object { "$_/Main.cs" }) $all $false
+
+$desktop = 'WorkshopRelease/Publisher/MainWindow.xaml'
+Assert-Plan push $main @($desktop, 'README.md') @() $true
+Assert-Plan pull_request $pr @('WorkshopRelease/tests/PublisherChecks/Program.cs') @() $true
+Assert-Plan push $main @('WorkshopRelease/GitHubRelease.ps1', 'WorkshopRelease/stage_workshop_release.ps1') @() $true
+Assert-Plan push $main @('WorkshopRelease/README.md', "$second/item.json") @($second) $false
+Assert-Plan pull_request $pr ($listing + @($desktop, 'F16RealismMod/Main.cs')) @('F16RealismMod') $true
+Assert-Plan push $main @("$second/Main.cs", $desktop, "$first/Main.cs") @($first, $second) $true
+Assert-Plan push $main @('Build.ps1', $desktop) $all $true
+Assert-Plan push $main @($desktop, 'Directory.Build.targets') $all $true
 Assert-Plan pull_request $pr @('WorkshopRelease/ReleaseMods.json') $all $true
+Assert-Plan push $main @('.github/workflows/build.yml') $all $true
 Assert-Plan pull_request $pr @("${first}Extra/Main.cs") $all $true
 Assert-Plan workflow_dispatch $main @("$first/README.md") $all $true
 Assert-Plan workflow_dispatch $tag @() $all $true $second 'v1.12.3'

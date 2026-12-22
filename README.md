@@ -31,14 +31,14 @@ The build writes only `<Mod>.dll`, `<Mod>.pdb` and `item.json` to `artifacts\<Mo
 ## Release one mod
 
 1. Set that project's version in `Properties/AssemblyInfo.cs` or its `.csproj`. Add `<Mod>/ChangeNotes/vX.Y.Z.txt` with plain text, one unindented bullet per line, no Markdown or BBCode. Update the listing in `<Mod>/workshop.json` and the source thumbnail if needed.
-2. Merge to `main`. The [shared workflow](https://github.com/deconfined/VTOLVRMods/actions/workflows/build.yml) builds affected mods in parallel. Shared build changes and manual runs check every mod and Workshop Publisher. The catalog is `WorkshopRelease/ReleaseMods.json`.
+2. Merge to `main`. The [shared workflow](https://github.com/deconfined/VTOLVRMods/actions/workflows/build.yml) builds affected mods in parallel. Changes under `WorkshopRelease/` run Publisher checks and packaging independently. A mixed change builds Publisher and only the affected mods. `Build.ps1` and `Directory.Build.*` select all mods. Changes to `WorkshopRelease/ReleaseMods.json` or the workflow itself, and manual runs, check both Publisher and all mods.
 3. After validation, tag the commit on `main` with the exact folder name and version, e.g. `F16RealismMod/v2.0.6`. Push that tag individually. Only that mod is built and released; the assembly version must match the tag. The release includes the tested package and version-specific notes. Never move an existing release tag.
 
 Pushes and pull requests that change only Markdown, `WORKSHOP_GUIDE.txt`, `workshop.json`, Workshop thumbnails or `ChangeNotes/*.txt` skip CI. In mixed changes, those files don't add builds. Loader manifests (`item.json`), model textures and other build inputs still count. A listing-only edit does **not** need a new DLL version, GitHub release or tag. GitHub Actions never signs in to Steam or uploads Workshop items.
 
 ## Workshop Publisher
 
-Build the utility once, or extract `WorkshopPublisher.exe` from the **WorkshopPublisher** artifact of a full workflow run into `WorkshopRelease`. Keep it in the checkout next to `ReleaseMods.json`.
+Build the utility once, or extract `WorkshopPublisher.exe` from the **WorkshopPublisher** artifact of any successful `workshop` job into `WorkshopRelease`. Keep it in the checkout next to `ReleaseMods.json`.
 
 ```powershell
 dotnet publish .\WorkshopRelease\Publisher\WorkshopPublisher.csproj -c Release

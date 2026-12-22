@@ -17,7 +17,7 @@ if ($EventName -ne 'pull_request' -and $Ref.StartsWith('refs/tags/', [StringComp
     }
     $tagMod, $version = $Matches[1], $Matches[2]
     if ($EventName -eq 'push') {
-        return [pscustomobject]@{ Mods = @($tagMod); Full = $false; TagMod = $tagMod; Version = $version }
+        return [pscustomobject]@{ Mods = @($tagMod); Publisher = $false; TagMod = $tagMod; Version = $version }
     }
 } elseif ($EventName -eq 'push' -and $Ref -cne 'refs/heads/main') {
     throw "Expected refs/heads/main or a release tag, got '$Ref'."
@@ -26,25 +26,37 @@ if ($EventName -eq 'pull_request' -and $Ref -cnotmatch '\Arefs/pull/[0-9]+/merge
     throw "Expected a pull request merge ref, got '$Ref'."
 }
 
-# Unknown history still requires a full build. A known diff can select zero mods.
-$full = $EventName -eq 'workflow_dispatch' -or -not $ChangedPaths.Count
+# Manual runs and unknown history check everything. Otherwise accumulate the
+# mod matrix and Publisher independently, including when every mod changed.
+$allMods = $EventName -eq 'workflow_dispatch' -or -not $ChangedPaths.Count
+$publisher = $allMods
 $changed = @{}
-if (-not $full) {
+if (-not $allMods) {
     foreach ($path in $ChangedPaths) {
         # Mirror build.yml's paths-ignore for mixed commits: GitHub passes the entire diff.
         if ($path.EndsWith('.md', [StringComparison]::Ordinal) -or
             $path -cmatch '\A[^/]+/(?:WORKSHOP_GUIDE\.txt|workshop\.json|thumbnail\.(?:jpg|png)|ChangeNotes/[^/]+\.txt)\z') {
             continue
         }
-        $slash = $path.IndexOf('/')
-        if ($slash -lt 1 -or -not $catalog.Contains($path.Substring(0, $slash))) {
-            $full = $true
-            break
+        if ($path -ceq 'Build.ps1' -or $path -clike 'Directory.Build.*') {
+            $allMods = $true
+            continue
         }
-        $changed[$path.Substring(0, $slash)] = $true
+        if ($path.StartsWith('WorkshopRelease/', [StringComparison]::Ordinal) -and
+            $path -cne 'WorkshopRelease/ReleaseMods.json') {
+            $publisher = $true
+            continue
+        }
+        $slash = $path.IndexOf('/')
+        if ($slash -gt 0 -and $catalog.Contains($path.Substring(0, $slash))) {
+            $changed[$path.Substring(0, $slash)] = $true
+            continue
+        }
+        # The catalog, workflow and unrecognized shared inputs can affect both.
+        $allMods = $publisher = $true
+        break
     }
-    $full = $full -or $changed.Count -eq $catalog.Count
 }
 $mods = $catalog
-if (-not $full) { $mods = @($catalog.Where({ $changed.ContainsKey($_) })) }
-[pscustomobject]@{ Mods = $mods; Full = $full; TagMod = $tagMod; Version = $version }
+if (-not $allMods) { $mods = @($catalog.Where({ $changed.ContainsKey($_) })) }
+[pscustomobject]@{ Mods = $mods; Publisher = $publisher; TagMod = $tagMod; Version = $version }
