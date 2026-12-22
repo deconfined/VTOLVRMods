@@ -10,12 +10,24 @@ $tag = "refs/tags/$second/v1.12.3"
 function Assert-Plan([string]$EventName, [string]$Ref, [string[]]$Paths, [string[]]$Expected,
                      [bool]$Full, [string]$TagMod = '', [string]$Version = '') {
     $plan = & $select -EventName $EventName -Ref $Ref -ChangedPaths $Paths
-    if ($plan.Mods -isnot [array] -or ($plan.Mods -join ',') -cne ($Expected -join ',') -or
+    if ($plan.Mods -isnot [array] -or $plan.Mods.Count -ne $Expected.Count -or
+        ($plan.Mods -join ',') -cne ($Expected -join ',') -or
         $plan.Full -ne $Full -or $plan.TagMod -cne $TagMod -or $plan.Version -cne $Version) {
         throw "Unexpected plan for $EventName $Ref [$Paths]: $($plan | ConvertTo-Json -Compress)"
     }
 }
 
+$listing = @("$first/workshop.json", "$first/thumbnail.jpg", "$second/thumbnail.png", "$first/ChangeNotes/v2.1.0.txt")
+Assert-Plan push $main @('AGENTS.md') @() $false
+Assert-Plan pull_request $pr @('README.md', "$second/README.md", 'F16RealismMod/WORKSHOP_GUIDE.txt') @() $false
+Assert-Plan push $main $listing @() $false
+Assert-Plan pull_request $pr ($listing + @('README.md', "$second/Main.cs")) @($second) $false
+Assert-Plan push $main @('AGENTS.md', "$second/workshop.json", "$first/item.json") @($first) $false
+Assert-Plan push $main @("$first/thumbnail.png", 'AIM260JATM/Art/Textures/JATM_BaseColor.png') @('AIM260JATM') $false
+Assert-Plan push $main @("$first/Art/thumbnail.png", "$second/ChangeNotes/check.ps1") @($first, $second) $false
+Assert-Plan push $main ($listing + 'Directory.Build.targets') $all $true
+Assert-Plan push $tag @("$second/ChangeNotes/v1.12.3.txt") @($second) $false $second 'v1.12.3'
+Assert-Plan workflow_dispatch $main $listing $all $true
 Assert-Plan push $main @("$second/Main.cs", "$second/tests/check.ps1") @($second) $false
 Assert-Plan pull_request $pr @("$second/old.cs", "$first/new.cs") @($first, $second) $false
 Assert-Plan push $main @() $all $true

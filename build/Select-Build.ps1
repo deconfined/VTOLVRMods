@@ -26,12 +26,16 @@ if ($EventName -eq 'pull_request' -and $Ref -cnotmatch '\Arefs/pull/[0-9]+/merge
     throw "Expected a pull request merge ref, got '$Ref'."
 }
 
-# Missing history (including a first push) and anything outside mod directories
-# are shared changes. Keep matrix order stable regardless of git's path ordering.
+# Unknown history still requires a full build. A known diff can select zero mods.
 $full = $EventName -eq 'workflow_dispatch' -or -not $ChangedPaths.Count
 $changed = @{}
 if (-not $full) {
     foreach ($path in $ChangedPaths) {
+        # Mirror build.yml's paths-ignore for mixed commits: GitHub passes the entire diff.
+        if ($path.EndsWith('.md', [StringComparison]::Ordinal) -or
+            $path -cmatch '\A[^/]+/(?:WORKSHOP_GUIDE\.txt|workshop\.json|thumbnail\.(?:jpg|png)|ChangeNotes/[^/]+\.txt)\z') {
+            continue
+        }
         $slash = $path.IndexOf('/')
         if ($slash -lt 1 -or -not $catalog.Contains($path.Substring(0, $slash))) {
             $full = $true
@@ -41,5 +45,6 @@ if (-not $full) {
     }
     $full = $full -or $changed.Count -eq $catalog.Count
 }
-$mods = if ($full) { $catalog } else { $catalog.Where({ $changed.ContainsKey($_) }) }
-[pscustomobject]@{ Mods = @($mods); Full = $full; TagMod = $tagMod; Version = $version }
+$mods = $catalog
+if (-not $full) { $mods = @($catalog.Where({ $changed.ContainsKey($_) })) }
+[pscustomobject]@{ Mods = $mods; Full = $full; TagMod = $tagMod; Version = $version }

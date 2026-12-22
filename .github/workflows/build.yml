@@ -1,11 +1,20 @@
 name: Build and release
 
 on:
-  pull_request:
-    branches: [main]
   push:
     branches: [main]
     tags: ['*/v*']
+    # GitHub does not apply path filters to tag pushes.
+    paths-ignore: &non_build_paths
+      - '**/*.md'
+      - '*/WORKSHOP_GUIDE.txt'
+      - '*/workshop.json'
+      - '*/thumbnail.jpg'
+      - '*/thumbnail.png'
+      - '*/ChangeNotes/*.txt'
+  pull_request:
+    branches: [main]
+    paths-ignore: *non_build_paths
   workflow_dispatch:
 
 permissions:
@@ -63,6 +72,7 @@ jobs:
 
   build:
     needs: select
+    if: needs.select.outputs.mods != '[]'
     runs-on: windows-latest
     strategy:
       fail-fast: false
