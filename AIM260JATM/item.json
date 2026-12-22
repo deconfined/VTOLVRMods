@@ -1,0 +1,12 @@
+{
+  "$schema": "https://gitlab.com/vtolvr-mods/ModLoader/-/raw/release/schema.json",
+  "Title": "AIM-260A JATM | Joint Advanced Tactical Missile",
+  "Description": "Single source of truth for the wingless AIM-260A JATM across all five IRL-analogous aircraft: F-22A (upgrades existing internal & external JATM racks in-place), F-45A (4x internal bay + external), F/A-26B, EF-24G, and F-16C Block 70/72. Includes an original 3D model, dual-pulse solid rocket motor, Pulse-2 miss protection, AESA seeker, and calibrated DLZ. Pair with Radar Guidance Realism for unified two-way HUD datalink telemetry, mid-course retargeting, range-adaptive loft, 4D range-Doppler pitbull gating, no-IFF active seekers, and monopulse chaff rejection. All multiplayer participants need the same mod and aircraft.",
+  "Tags": ["host enforced"],
+  "MetaData": {
+    "DllName": "AIM260JATM.dll",
+    "AllowLoadOnStart": true,
+    "ShowOnMainList": true,
+    "DllHash": ""
+  }
+}
