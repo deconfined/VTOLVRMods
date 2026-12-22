@@ -404,3 +404,30 @@ Assert-Bool ([bool]$aaValid.Invoke($null, @($false, $roleAir, $true, $false))) $
 Assert-Bool ([bool]$aaValid.Invoke($null, @($false, $roleMissile, $true, $false))) $true 'AIR Missile target valid for AIM-120/260'
 Assert-Bool ([bool]$aaValid.Invoke($null, @($false, $roleNone, $false, $true))) $true 'AIR DRFM decoy target engages realistically'
 Write-Output 'F22 AIR STT lock, boresight recovery & A/A radar lock gating passed.'
+
+# External single and dual rails start as AIM-120C racks with no datalink. The
+# internal missile variant supplies the permission, never the donor rail.
+$copyLauncher = $mod.GetType('F22RealismMod.ExternalHardpointsPatch', $true).GetMethod('CopyLauncherSettings', $staticFlags)
+foreach ($capacity in 1,2) {
+    $rack = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject([HPEquipRadarML])
+    $rack.ml = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject([RadarMissileLauncher])
+    $rack.ml.hardpoints = [UnityEngine.Transform[]]::new($capacity)
+    $source = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject([HPEquipRadarML])
+    $source.allowDatalink = $true
+    $source.perMissileCost = 500
+    $copyLauncher.Invoke($null, @($rack, $source))
+    Assert-Bool $rack.allowDatalink $true "External x$capacity TSD launch"
+    if ($rack.GetMaxCount() -ne $capacity -or $rack.GetNewItemCost() -ne 500 * $capacity) {
+        throw "External x$capacity rack capacity or total price changed"
+    }
+    $source.allowDatalink = $false
+    $copyLauncher.Invoke($null, @($rack, $source))
+    Assert-Bool $rack.allowDatalink $false "A replacement without datalink must not inherit it from the rail"
+}
+Write-Output 'F22 single and dual radar rack settings passed.'
+
+# AIM-260A dual-pulse motor & seeker now live exclusively in standalone AIM260JATM
+if ($null -ne $mod.GetType('F22RealismMod.Aim260DualPulseMotor', $false)) {
+    throw 'Duplicate Aim260DualPulseMotor must not remain in F22RealismMod'
+}
+Write-Output 'F22 AIM-9X realism verified (AIM-260A cleanly delegated to standalone AIM260JATM).'

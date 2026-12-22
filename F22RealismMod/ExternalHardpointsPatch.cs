@@ -1056,6 +1056,16 @@ namespace F22RealismMod
             return go != null ? go.GetComponent<HPEquipMissileLauncher>() : null;
         }
 
+        // A cloned rail supplies geometry and capacity, not the replacement weapon's
+        // datalink permission. Both native and bundled missile paths need this transfer.
+        internal static void CopyLauncherSettings(HPEquipMissileLauncher rack, HPEquipMissileLauncher source)
+        {
+            if (source.perMissileCost > 0f)
+                rack.perMissileCost = source.perMissileCost;
+            if (rack is HPEquipRadarML radarRack && source is HPEquipRadarML radarSource)
+                radarRack.allowDatalink = radarSource.allowDatalink;
+        }
+
         private static int CloneAndRegisterStore(
             PlayerVehicle f22,
             ExternalVehicleInfo extInfo,
@@ -1126,6 +1136,9 @@ namespace F22RealismMod
             HPEquipMissileLauncher hpml = clone.GetComponent<HPEquipMissileLauncher>();
             if (hpml != null)
             {
+                if (missileSourceOverride != null)
+                    CopyLauncherSettings(hpml, missileSourceOverride);
+
                 if (nativeMissilePrefab != null)
                 {
                     // Prefer native v1.13 vanilla missile prefab & DLZ directly from Resources so
@@ -1140,8 +1153,8 @@ namespace F22RealismMod
                     if (hpml.dlz != null && nativeMsl != null && nativeMsl.dlzData != null)
                         hpml.dlz.missileDlzData = nativeMsl.dlzData;
 
-                    if (missileSourceOverride != null && missileSourceOverride.perMissileCost > 0f)
-                        hpml.perMissileCost = missileSourceOverride.perMissileCost;
+                    if (missileSourceOverride == null && hpml is HPEquipRadarML radarRack && nativeMsl != null)
+                        radarRack.allowDatalink = nativeMsl.canCommandGuidance;
                 }
                 else if (missileSourceOverride != null)
                 {
@@ -1153,9 +1166,6 @@ namespace F22RealismMod
 
                     if (hpml.dlz != null && missileSourceOverride.dlz != null && missileSourceOverride.dlz.missileDlzData != null)
                         hpml.dlz.missileDlzData = missileSourceOverride.dlz.missileDlzData;
-
-                    if (missileSourceOverride.perMissileCost > 0f)
-                        hpml.perMissileCost = missileSourceOverride.perMissileCost;
                 }
             }
 
