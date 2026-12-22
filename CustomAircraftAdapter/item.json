@@ -1,0 +1,11 @@
+{
+  "$schema": "https://gitlab.com/vtolvr-mods/ModLoader/-/raw/release/schema.json",
+  "Title": "Custom Aircraft v1.13 Adapter (F-22A / F-16 / A-10D)",
+  "Description": "Pure runtime v1.13 compatibility patch & Workshop campaign adapter for Cmbersome & team's pre-v1.13 custom aircraft mods (F-22A Raptor 3496539010, F-16C Viper 3346173029, A-10D Warthog 3421380376 — full credit to Cmbersome, Microsoft Word/NotBoris, Danku, Dubya, and Synthorian). Contains ZERO assets, models, textures, audio, or code from any original aircraft mod in any form; requires subscribing to the original aircraft mod(s) you wish to fly. Fixes v1.13 MissileDLZData crashes, DashMapDisplay NREs, stale bundled vanilla missiles (including AGM-161 TFR), briefing Equip/Detach occlusion, and MFD RADAR/TSD Z-fighting; adds carrier catapult Launch Bar support across all three aircraft (plus A-10D Arrestor Hook); and adapts SP & hosted MP Workshop scenarios into unified flights.",
+  "MetaData": {
+    "DllName": "CustomAircraftAdapter.dll",
+    "AllowLoadOnStart": true,
+    "ShowOnMainList": true,
+    "DllHash": ""
+  }
+}

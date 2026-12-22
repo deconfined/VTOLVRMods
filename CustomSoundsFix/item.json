@@ -1,0 +1,11 @@
+{
+  "$schema": "https://gitlab.com/vtolvr-mods/ModLoader/-/raw/release/schema.json",
+  "Title": "CustomSounds Betty & RWR Multiplayer Fix",
+  "Description": "Pure-runtime Harmony patch for CheeseMods' CustomSounds (3311941009). Fixes two bugs without bundling any CustomSounds code or audio assets: (1) auto-selects loaded Betty voice packs when currentBetty is still null (fixes Betty & RWR voice packs failing to load on first launch and in Multiplayer where ReadyRoom/VehicleConfiguration SceneLoaded doesn't fire), and (2) fixes DashRWR.lockBlip replacement when RWRIRMissileIncoming is empty.",
+  "MetaData": {
+    "DllName": "CustomSoundsFix.dll",
+    "AllowLoadOnStart": true,
+    "ShowOnMainList": true,
+    "DllHash": ""
+  }
+}

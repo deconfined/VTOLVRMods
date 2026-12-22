@@ -1,0 +1,11 @@
+{
+  "$schema": "https://gitlab.com/vtolvr-mods/ModLoader/-/raw/release/schema.json",
+  "Title": "A-10C+ Realism & Loadout Expansion",
+  "Description": "Pure runtime A-10C+ realism, propulsion, & loadout patch for Cmbersome & team's A-10D Warthog mod (3421380376 — full credit to Cmbersome, Microsoft Word/NotBoris, Danku, Dubya, and Synthorian). Contains ZERO assets, models, textures, audio, or code from the original A-10D mod in any form; requires the original A-10D mod (and Custom Aircraft v1.13 Adapter on v1.13+). Upgrades the twin TF34s to VTOL-scaled TF34-100+ propulsion (2x58 kN with high-bypass subsonic thrust roll-off capping clean Vmax ~398 kt / loaded ~341 kt, faster spool-up, refined drag, repaired AutoPilot engines); adds TER-9A GBU-38 x2/x3 JDAMs, centerline HP11 GPS bombs, 19-shot APKWS & Hydra-70 pods, dual AIM-9X Block II DRA rails, AN/AAQ-33 Sniper XR pod (0.8 deg zoom), and symmetric TGP/ALQ-184 flexibility with realistic heavy-pylon & belly clearance limits.",
+  "MetaData": {
+    "DllName": "A10RealismMod.dll",
+    "AllowLoadOnStart": true,
+    "ShowOnMainList": true,
+    "DllHash": ""
+  }
+}

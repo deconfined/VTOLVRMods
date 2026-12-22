@@ -1,0 +1,622 @@
+param(
+    [string]$ModPath = (Join-Path $PSScriptRoot '..\bin\Release\net472\F16RealismMod.dll'),
+    [string]$Managed = 'C:\Program Files (x86)\Steam\steamapps\common\VTOL VR\VTOLVR_Data\Managed'
+)
+
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    & pwsh -NoProfile -NonInteractive -File $PSCommandPath -ModPath $ModPath -Managed $Managed
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    return
+}
+
+[void][Reflection.Assembly]::LoadFrom((Join-Path $Managed 'UnityEngine.CoreModule.dll'))
+[void][Reflection.Assembly]::LoadFrom((Join-Path $Managed 'Assembly-CSharp.dll'))
+$mod = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $ModPath).Path)
+
+$instFlags = [Reflection.BindingFlags]'Instance, NonPublic'
+$staticFlags = [Reflection.BindingFlags]'Static, NonPublic'
+
+function Assert-True([bool]$cond, [string]$msg) {
+    if (-not $cond) { throw "Assertion failed: $msg" }
+}
+
+function Assert-Near([double]$actual, [double]$expected, [double]$tol, [string]$msg) {
+    if ([Math]::Abs($actual - $expected) -gt $tol) {
+        throw "$msg failed: expected $expected (+-$tol), got $actual"
+    }
+}
+
+function Assert-Stick($actual, $expected, $step) {
+    if (-not $actual.Equals($expected)) {
+        throw "$step failed: got ($($actual.x), $($actual.y), $($actual.z))"
+    }
+}
+
+# =========================================================================
+# 1. Auto-GCAS ControlHandoff regression tests
+# =========================================================================
+$handoffType = $mod.GetType('F16RealismMod.ControlHandoff', $true)
+$pilot = $handoffType.GetField('Pilot', $instFlags)
+$apply = $handoffType.GetMethod('Apply', $instFlags)
+$restore = $handoffType.GetMethod('Restore', $instFlags)
+
+$first = [Activator]::CreateInstance($handoffType)
+$second = [Activator]::CreateInstance($handoffType)
+$command = [UnityEngine.Vector3]::new(-1, 0.25, 1)
+$raw = [UnityEngine.Vector3]::new(1, -0.75, 0)
+$other = [UnityEngine.Vector3]::new(-0.5, 0.75, -1)
+$pilot.SetValue($first, $raw)
+$pilot.SetValue($second, $other)
+$tick = [object[]]@($raw, $command, [single]0)
+[void]$apply.Invoke($first, $tick)
+Assert-Stick $tick[0] $command 'recovery'
+
+$tick[2] = [single]0.5
+foreach ($i in 1..3) {
+    [void]$apply.Invoke($first, $tick)
+    Assert-Stick $tick[0] ([UnityEngine.Vector3]::new(0, -0.25, 0.5)) "halfway tick $i"
+}
+$tick[2] = [single]0.75
+[void]$apply.Invoke($first, $tick)
+Assert-Stick $tick[0] ([UnityEngine.Vector3]::new(0.5, -0.5, 0.25)) 'later tick without new input'
+
+$secondTick = [object[]]@($other, $command, [single]0.5)
+[void]$apply.Invoke($second, $secondTick)
+Assert-Stick $secondTick[0] ([UnityEngine.Vector3]::new(-0.75, 0.5, 0)) 'independent assist'
+$release = [object[]]@($tick[0])
+[void]$restore.Invoke($first, $release)
+Assert-Stick $release[0] $raw 'interrupted blend'
+$release[0] = $other
+[void]$restore.Invoke($first, $release)
+Assert-Stick $release[0] $other 'second release leaves newer input alone'
+
+$latest = [UnityEngine.Vector3]::new(0.25, 0, -0.25)
+$pilot.SetValue($second, $latest)
+$release[0] = $secondTick[0]
+[void]$restore.Invoke($second, $release)
+Assert-Stick $release[0] $latest 'input arriving immediately before release'
+Write-Output 'F16 control handoff passed.'
+
+# =========================================================================
+# 2. Auto-ACAS CPA solver & Deep-Stall Recovery logic
+# =========================================================================
+$acas = $mod.GetType('F16RealismMod.F16AcasLogic', $true)
+$computeCpa = $acas.GetMethod('ComputeCpa', $staticFlags)
+$trigRec = $acas.GetMethod('ShouldTriggerAcasRecovery', $staticFlags)
+$trigWarn = $acas.GetMethod('ShouldTriggerAcasWarning', $staticFlags)
+$engStall = $acas.GetMethod('ShouldEngageDeepStallRecovery', $staticFlags)
+$relStall = $acas.GetMethod('ShouldReleaseDeepStallRecovery', $staticFlags)
+
+# Head-on collision course: 400 m apart, closing at 400 m/s -> CPA at 1.0 s, 20 m offset
+$cpaArgs = [object[]]@(
+    [UnityEngine.Vector3]::new(0, 1000, 0),
+    [UnityEngine.Vector3]::new(0, 0, 200),
+    [UnityEngine.Vector3]::new(20, 1000, 400),
+    [UnityEngine.Vector3]::new(0, 0, -200),
+    [single]4.5,
+    [single]0, [single]0, [UnityEngine.Vector3]::zero
+)
+Assert-True ([bool]$computeCpa.Invoke($null, $cpaArgs)) 'head-on CPA detected'
+Assert-Near $cpaArgs[5] 1.0 0.05 'head-on CPA time'
+Assert-Near $cpaArgs[6] 20.0 0.5 'head-on CPA min dist'
+Assert-True ([bool]$trigRec.Invoke($null, @([single]$cpaArgs[5], [single]$cpaArgs[6]))) 'head-on triggers ACAS recovery'
+
+# Diverging aircraft must not trigger CPA
+$divArgs = [object[]]@(
+    [UnityEngine.Vector3]::new(0, 1000, 0),
+    [UnityEngine.Vector3]::new(0, 0, 200),
+    [UnityEngine.Vector3]::new(0, 1000, 300),
+    [UnityEngine.Vector3]::new(0, 0, 250),
+    [single]4.5,
+    [single]0, [single]0, [UnityEngine.Vector3]::zero
+)
+Assert-True (-not [bool]$computeCpa.Invoke($null, $divArgs)) 'diverging aircraft ignored'
+
+# Warning envelope (2.5 s, 70 m) warns but does not yank stick
+Assert-True ([bool]$trigWarn.Invoke($null, @([single]2.5, [single]70.0))) 'traffic warning triggers'
+Assert-True (-not [bool]$trigRec.Invoke($null, @([single]2.5, [single]70.0))) 'traffic warning does not recover yet'
+
+# Deep-stall enter/release thresholds
+Assert-True ([bool]$engStall.Invoke($null, @([single]48.0, [single]45.0, $false, $true))) 'deep stall engages airborne gear up'
+Assert-True (-not [bool]$engStall.Invoke($null, @([single]48.0, [single]45.0, $true, $true))) 'deep stall inhibited landed'
+Assert-True (-not [bool]$engStall.Invoke($null, @([single]48.0, [single]45.0, $false, $false))) 'deep stall inhibited gear down'
+Assert-True (-not [bool]$engStall.Invoke($null, @([single]48.0, [single]150.0, $false, $true))) 'deep stall inhibited at high speed'
+Assert-True ([bool]$relStall.Invoke($null, @([single]18.0, [single]55.0))) 'deep stall releases when AoA drops'
+Assert-True ([bool]$relStall.Invoke($null, @([single]30.0, [single]90.0))) 'deep stall releases when IAS recovers'
+Write-Output 'F16 Auto-ACAS & deep-stall logic passed.'
+
+# =========================================================================
+# 3. AN/APG-83 SABR AESA, LPI, SAR range & AirBoresightBypassState
+# =========================================================================
+$apg = $mod.GetType('F16RealismMod.F16Apg83Logic', $true)
+$getPow = $apg.GetMethod('GetAesaPowerProfile', $staticFlags)
+$getSar = $apg.GetMethod('GetSarSurfaceRangeMeters', $staticFlags)
+$compSweep = $apg.GetMethod('ComputeAirRadarSweep', $staticFlags)
+
+$pNorm = [object[]]@($false, [single]0, [single]0)
+[void]$getPow.Invoke($null, $pNorm)
+$pLpi = [object[]]@($true, [single]0, [single]0)
+[void]$getPow.Invoke($null, $pLpi)
+Assert-True ($pLpi[1] -lt $pNorm[1] * 0.25) 'LPI reduces TX power dramatically'
+Assert-True ($pLpi[2] -gt $pNorm[2] * 2.0) 'LPI boosts RX sensitivity'
+Assert-True ([single]$getSar.Invoke($null, @($false, $true)) -gt [single]$getSar.Invoke($null, @($false, $false))) 'ship SAR range exceeds ground SAR range'
+Assert-True ([single]$getSar.Invoke($null, @($true, $false)) -lt [single]$getSar.Invoke($null, @($false, $false))) 'LPI narrows SAR range'
+
+# Re-entrancy-safe AIR BORE/HEAD bypass state
+$bypassType = $mod.GetType('F16RealismMod.AirBoresightBypassState', $true)
+$beginB = $bypassType.GetMethod('Begin', $instFlags)
+$endB = $bypassType.GetMethod('End', $instFlags)
+$recoverB = $bypassType.GetMethod('RecoverStale', $instFlags)
+$bp = [Activator]::CreateInstance($bypassType)
+$targetObj = [object]::new()
+
+# Nested ToggleHeadBoresight -> ToggleBoresightMode in AIR mode
+$b1 = [object[]]@($targetObj, $true, $true)
+[void]$beginB.Invoke($bp, $b1)
+Assert-True (-not [bool]$b1[2]) 'outer Begin clears canToggleAG'
+$b2 = [object[]]@($targetObj, $true, [bool]$b1[2])
+[void]$beginB.Invoke($bp, $b2)
+Assert-True (-not [bool]$b2[2]) 'nested Begin preserves canToggleAG=false'
+$e1 = [object[]]@($targetObj, [bool]$b2[2])
+[void]$endB.Invoke($bp, $e1)
+Assert-True (-not [bool]$e1[1]) 'inner End keeps canToggleAG=false until outer finishes'
+$e2 = [object[]]@($targetObj, [bool]$e1[1])
+[void]$endB.Invoke($bp, $e2)
+Assert-True ([bool]$e2[1]) 'outer End restores canToggleAG=true'
+
+# Stale recovery after exception
+$b3 = [object[]]@($targetObj, $true, $true)
+[void]$beginB.Invoke($bp, $b3)
+$rec = [object[]]@($targetObj, $true, [bool]$b3[2])
+[void]$recoverB.Invoke($bp, $rec)
+Assert-True ([bool]$rec[2]) 'RecoverStale restores canToggleAG after fault'
+
+# Sweep narrowing in boresight vs normal AESA scan speed
+$fovs = [single[]]@(120, 60, 30)
+$swBore = [object[]]@($false, $true, [single]7, $fovs, 0, [single]10, [single]260, [single]120, [single]10, [single]260)
+[void]$compSweep.Invoke($null, $swBore)
+Assert-Near $swBore[7] 7 0.01 'boresight rotationRange'
+Assert-Near $swBore[8] 7 0.01 'boresight sweepFov'
+Assert-Near $swBore[9] 14 0.01 'boresight rotationSpeed'
+
+$swNorm = [object[]]@($false, $false, [single]7, $fovs, 1, [single]10, [single]260, [single]7, [single]7, [single]14)
+[void]$compSweep.Invoke($null, $swNorm)
+Assert-Near $swNorm[7] 60 0.01 'normal FOV restored'
+Assert-Near $swNorm[8] 10 0.01 'normal sweepFov restored'
+Assert-Near $swNorm[9] 260 0.01 'AESA scan speed restored'
+
+# Air-to-air radar missile lock eligibility: reject GND mode & surface roles, keep AIR air/missile/decoy
+$aaValid = $apg.GetMethod('IsAirToAirRadarTargetValid', $staticFlags)
+$rolesType = [Actor+Roles]
+$roleAir = [Enum]::Parse($rolesType, 'Air')
+$roleMissile = [Enum]::Parse($rolesType, 'Missile')
+$roleGround = [Enum]::Parse($rolesType, 'Ground')
+$roleArmor = [Enum]::Parse($rolesType, 'GroundArmor')
+$roleShip = [Enum]::Parse($rolesType, 'Ship')
+$roleNone = [Enum]::Parse($rolesType, 'None')
+
+Assert-True (-not [bool]$aaValid.Invoke($null, @($true, $roleGround, $true, $false))) 'GND mode Ground lock invalid for AIM-120D'
+Assert-True (-not [bool]$aaValid.Invoke($null, @($true, $roleArmor, $true, $false))) 'GND mode GroundArmor lock invalid for AIM-120D'
+Assert-True (-not [bool]$aaValid.Invoke($null, @($true, $roleShip, $true, $false))) 'GND mode Ship lock invalid for AIM-120D'
+Assert-True (-not [bool]$aaValid.Invoke($null, @($true, $roleAir, $true, $false))) 'GND mode rejects even an Air actor lock'
+Assert-True (-not [bool]$aaValid.Invoke($null, @($false, $roleGround, $true, $false))) 'AIR mode surface Ground lock invalid for AIM-120D'
+Assert-True (-not [bool]$aaValid.Invoke($null, @($false, $roleShip, $true, $false))) 'AIR mode Ship lock invalid for AIM-120D'
+Assert-True ([bool]$aaValid.Invoke($null, @($false, $roleAir, $true, $false))) 'AIR mode Air target valid for AIM-120D'
+Assert-True ([bool]$aaValid.Invoke($null, @($false, $roleMissile, $true, $false))) 'AIR mode Missile target valid for AIM-120D'
+Assert-True ([bool]$aaValid.Invoke($null, @($false, $roleNone, $false, $true))) 'AIR mode DRFM decoy target still engages realistically'
+Assert-True (-not [bool]$aaValid.Invoke($null, @($false, $roleNone, $false, $false))) 'Null actor without false target invalid'
+
+# PPI SAR cursor-to-bearing/range projection for B4 TGP & B3 GPS-S
+$projCursor = $apg.GetMethod('ProjectPpiCursorToBearingRange', $staticFlags)
+$pcFwd = [object[]]@([UnityEngine.Vector2]::new(0, 50), [single]100, [single]40000, [single]120, [single]120, [single]0, [single]0)
+Assert-True ([bool]$projCursor.Invoke($null, $pcFwd)) 'Forward PPI cursor projects validly'
+Assert-Near $pcFwd[5] 20000 1.0 'Half-height cursor -> half viewRange'
+Assert-Near $pcFwd[6] 0 0.01 'Straight-ahead cursor -> 0 deg az'
+
+$pcRight = [object[]]@([UnityEngine.Vector2]::new(50, 50), [single]100, [single]40000, [single]120, [single]120, [single]0, [single]0)
+Assert-True ([bool]$projCursor.Invoke($null, $pcRight)) 'Right-45 PPI cursor projects validly'
+Assert-Near $pcRight[5] (40000 * [Math]::Sqrt(0.5)) 5.0 'Diagonal cursor range'
+Assert-Near $pcRight[6] 45.0 0.05 'Right-45 cursor -> +45 deg az'
+
+$pcBack = [object[]]@([UnityEngine.Vector2]::new(0, -10), [single]100, [single]40000, [single]120, [single]120, [single]0, [single]0)
+Assert-True (-not [bool]$projCursor.Invoke($null, $pcBack)) 'Behind-ownship cursor rejected'
+Write-Output 'F16 AN/APG-83 SABR & boresight logic passed.'
+
+# =========================================================================
+# 4. AN/ALQ-254(V)1 Viper Shield EW threat ranking & band classification
+# =========================================================================
+$ew = $mod.GetType('F16RealismMod.ViperShieldLogic', $true)
+$ewModeType = $mod.GetType('F16RealismMod.ViperShieldMode', $true)
+$classify = $ew.GetMethod('ClassifyBand', $staticFlags)
+$score = $ew.GetMethod('ScoreThreat', $staticFlags)
+
+Assert-True ($classify.Invoke($null, @([single]2.0, $false, $false)).ToString() -eq 'Low') '2 GHz -> Low band'
+Assert-True ($classify.Invoke($null, @([single]3.2, $false, $false)).ToString() -eq 'Mid') '3.2 GHz -> Mid band (matches Radar.GetEMBand >= 3 GHz)'
+Assert-True ($classify.Invoke($null, @([single]5.5, $false, $false)).ToString() -eq 'Mid') '5.5 GHz -> Mid band'
+Assert-True ($classify.Invoke($null, @([single]7.8, $false, $false)).ToString() -eq 'Mid') '7.8 GHz -> Mid band (matches Radar.GetEMBand < 8 GHz)'
+Assert-True ($classify.Invoke($null, @([single]8.0, $true, $false)).ToString() -eq 'High') '8.0 GHz -> High band'
+Assert-True ($classify.Invoke($null, @([single]10.0, $true, $false)).ToString() -eq 'High') '10 GHz -> High band'
+
+$needsRestart = $ew.GetMethod('NeedsTransmitterRestart', $staticFlags)
+$holdTarget = $ew.GetMethod('ShouldHoldCurrentTarget', $staticFlags)
+$txDrfm = [RadarJammer+TransmitModes]::DRFM
+$txNoise = [RadarJammer+TransmitModes]::NOISE
+$bandLow = [EMBands]::Low
+$bandMid = [EMBands]::Mid
+$bandHigh = [EMBands]::High
+
+Assert-True (-not [bool]$needsRestart.Invoke($null, @($true, $true, $txDrfm, $txDrfm, $bandLow, $bandHigh, [single]10.0))) 'Steady DRFM transmitter must NEVER restart on band drift from JamRoutine'
+Assert-True (-not [bool]$needsRestart.Invoke($null, @($true, $true, $txDrfm, $txNoise, $bandMid, $bandMid, [single]0.5))) 'DRFM->NOISE downgrade holds during brief lock blink'
+Assert-True ([bool]$needsRestart.Invoke($null, @($true, $true, $txNoise, $txDrfm, $bandMid, $bandMid, [single]0.2))) 'NOISE->DRFM escalates immediately on active lock'
+Assert-True ([bool]$needsRestart.Invoke($null, @($true, $false, $txDrfm, $txDrfm, $bandMid, $bandMid, [single]0.1))) 'New target actor restarts transmitter'
+Assert-True ([bool]$holdTarget.Invoke($null, @($true, $false, [single]120.0, $false, [single]135.0, [single]5.0))) 'Minor score jitter (<25) keeps current jammed threat sticky'
+Assert-True (-not [bool]$holdTarget.Invoke($null, @($true, $false, [single]120.0, $true, [single]130.0, [single]0.5))) 'Active locking threat overrides non-locking threat immediately'
+
+$modeSam = [Enum]::Parse($ewModeType, 'AutoSam')
+$modeAir = [Enum]::Parse($ewModeType, 'AutoAir')
+$modeStby = [Enum]::Parse($ewModeType, 'Standby')
+
+$sSamInSamMode = [single]$score.Invoke($null, @($modeSam, $true, $false, $true, [single]0.8, [single]25000))
+$sAirInSamMode = [single]$score.Invoke($null, @($modeSam, $true, $true, $false, [single]0.8, [single]25000))
+Assert-True ($sSamInSamMode -gt $sAirInSamMode) 'AutoSam prioritizes SAM over Air'
+
+$sAirInAirMode = [single]$score.Invoke($null, @($modeAir, $true, $true, $false, [single]0.8, [single]25000))
+$sSamInAirMode = [single]$score.Invoke($null, @($modeAir, $true, $false, $true, [single]0.8, [single]25000))
+Assert-True ($sAirInAirMode -gt $sSamInAirMode) 'AutoAir prioritizes Air over SAM'
+Assert-True ([single]$score.Invoke($null, @($modeStby, $true, $true, $false, [single]1.0, [single]5000)) -lt 0) 'Standby scores negative'
+$fmtHudEw = $ew.GetMethod('FormatHudIndicator', $staticFlags)
+Assert-True ($null -eq $fmtHudEw.Invoke($null, @($false, '4S', 0))) 'HUD EW hidden when not transmitting'
+Assert-True ($fmtHudEw.Invoke($null, @($true, '4S', 1)) -eq 'EW XMIT 4S') 'HUD EW shows primary jammed emitter'
+Assert-True ($fmtHudEw.Invoke($null, @($true, 'sa-11', 2)) -eq 'EW XMIT SA-11+') 'HUD EW appends + when both TX active'
+Assert-True ($fmtHudEw.Invoke($null, @($true, '', 1)) -eq 'EW XMIT') 'HUD EW falls back cleanly without symbol'
+Write-Output 'F16 Viper Shield EW logic passed.'
+
+# =========================================================================
+# 5. Block 70 Fused HSD/TSD projection & filtering
+# =========================================================================
+$hsd = $mod.GetType('F16RealismMod.ViperHsdLogic', $true)
+$proj8 = $hsd.GetMethod('ProjectWorldToHsd', $staticFlags, $null, @(
+    [UnityEngine.Vector3], [UnityEngine.Vector3], [UnityEngine.Vector3],
+    [single], [single], [single], [single], [UnityEngine.Vector2].MakeByRefType()
+), $null)
+$proj9 = $hsd.GetMethod('ProjectWorldToHsd', $staticFlags, $null, @(
+    [UnityEngine.Vector3], [UnityEngine.Vector3], [UnityEngine.Vector3],
+    [single], [single], [single], [single], [single], [UnityEngine.Vector2].MakeByRefType()
+), $null)
+$filt = $hsd.GetMethod('PassesFilter', $staticFlags)
+$filtType = $mod.GetType('F16RealismMod.HsdFilterMode', $true)
+
+# Target 20 km ahead on 40 km range scale (halfW=40, halfH=54, ownY=-25) -> (0, -25 + 20) = (0, -5)
+$pArgs = [object[]]@(
+    [UnityEngine.Vector3]::zero,
+    [UnityEngine.Vector3]::forward,
+    [UnityEngine.Vector3]::new(0, 5000, 20000),
+    [single]40000, [single]40, [single]54, [single](-25),
+    [UnityEngine.Vector2]::zero
+)
+Assert-True ([bool]$proj8.Invoke($null, $pArgs)) 'forward track projects inside scope'
+Assert-Near $pArgs[7].x 0.0 0.01 'forward track X=0'
+Assert-Near $pArgs[7].y (-5.0) 0.01 'forward track Y depressed offset'
+
+# Depressed HSD ring-aligned projection: outerR=39, halfW=33, halfH=31.5, ownY=-12 -> 40 km ahead sits at y = -12 + 39 = +27.0 (exact outer ring!)
+$pRing = [object[]]@(
+    [UnityEngine.Vector3]::zero,
+    [UnityEngine.Vector3]::forward,
+    [UnityEngine.Vector3]::new(0, 5000, 40000),
+    [single]40000, [single]39, [single]33, [single]31.5, [single](-12),
+    [UnityEngine.Vector2]::zero
+)
+Assert-True ([bool]$proj9.Invoke($null, $pRing)) 'outer-ring range target fits inside depressed scope'
+Assert-Near $pRing[8].y 27.0 0.01 'outer-ring target lands exactly on depressed outer ring (y=+27)'
+
+$airOnly = [Enum]::Parse($filtType, 'AirOnly')
+$gndOnly = [Enum]::Parse($filtType, 'GroundAndSam')
+Assert-True ([bool]$filt.Invoke($null, @($airOnly, $true, $false))) 'AirOnly keeps air'
+Assert-True (-not [bool]$filt.Invoke($null, @($airOnly, $false, $true))) 'AirOnly drops surface'
+Assert-True ([bool]$filt.Invoke($null, @($gndOnly, $false, $true))) 'GroundAndSam keeps surface'
+
+# Sensor fusion source tag precedence: AESA > TGP > IRST > L16 > DRWR > RWR
+$fmtSrc = $hsd.GetMethod('FormatSourceTag', $staticFlags)
+$dsType = [TacticalSituationController].GetNestedType('DataSources')
+$dsOptical = [Enum]::Parse($dsType, 'Optical')
+$dsRadar = [Enum]::Parse($dsType, 'Radar')
+$dsDrwr = [Enum]::Parse($dsType, 'RWRTriangulated')
+Assert-True (([string]$fmtSrc.Invoke($null, @($dsOptical, $true, $false, $true, $true))) -eq 'AESA') 'Active own AESA outranks IRST even when TSC bestSource=Optical'
+Assert-True (([string]$fmtSrc.Invoke($null, @($dsOptical, $true, $true, $true, $true))) -eq 'AESA') 'Active own AESA outranks TGP + IRST'
+Assert-True (([string]$fmtSrc.Invoke($null, @($dsOptical, $false, $true, $true, $true))) -eq 'TGP') 'Sniper XR TGP lock outranks passive IRST when radar off'
+Assert-True (([string]$fmtSrc.Invoke($null, @($dsOptical, $false, $false, $true, $true))) -eq 'IRST') 'Passive IRST shown when radar & TGP absent'
+Assert-True (([string]$fmtSrc.Invoke($null, @($dsRadar, $false, $false, $false, $false))) -eq 'L16') 'Offboard Link-16 shown when not local'
+Assert-True (([string]$fmtSrc.Invoke($null, @($dsDrwr, $false, $false, $false, $true))) -eq 'DRWR') 'Local DRWR shown when only RWR triangulated'
+
+# Collimated 3D optical-infinity HUD / JHMCS TSD reticle projection
+$colCue = $hsd.GetMethod('ComputeCollimatedCuePose', $staticFlags)
+# 1. Target straight ahead @ 10 km, depth 1000 m, masked HUD (10 deg) -> un-clamped at (0,0,1000), visible
+$c1 = [object[]]@(
+    [UnityEngine.Vector3]::zero,
+    [UnityEngine.Vector3]::new(0, 0, 10000),
+    [UnityEngine.Vector3]::forward,
+    [single]1000, $true, [single]10, [single]0, [single]4,
+    [UnityEngine.Vector3]::zero, [UnityEngine.Vector3]::forward, $false, $false
+)
+Assert-True ([bool]$colCue.Invoke($null, $c1)) 'On-axis HUD cue valid'
+Assert-Near $c1[8].z 1000.0 0.1 'HUD cue placed at exact collimation depth'
+Assert-True (-not [bool]$c1[10]) 'On-axis cue not clamped'
+Assert-True ([bool]$c1[11]) 'On-axis cue visible'
+
+# 2. Target 45 deg right while HMCS OFF (masked @ 10 deg) -> clamped to 10 deg edge
+$c2 = [object[]]@(
+    [UnityEngine.Vector3]::zero,
+    [UnityEngine.Vector3]::new(10000, 0, 10000),
+    [UnityEngine.Vector3]::forward,
+    [single]1000, $true, [single]10, [single]0, [single]4,
+    [UnityEngine.Vector3]::zero, [UnityEngine.Vector3]::forward, $false, $false
+)
+Assert-True ([bool]$colCue.Invoke($null, $c2)) 'Off-HUD masked cue valid'
+Assert-True ([bool]$c2[10]) 'Off-HUD masked cue clamped to HUD edge'
+
+# 3. Block 70 split HUD right-margin block + off-boresight Option-2 micro-tag
+$fmtRight = $hsd.GetMethod('FormatHudRightBlockText', $staticFlags)
+$fmtMicro = $hsd.GetMethod('FormatOffBoresightMicroTag', $staticFlags)
+$isOffBore = $hsd.GetMethod('IsTargetOffHudBoresight', $staticFlags)
+$dmNm = [MeasurementManager+DistanceModes]::NautMiles
+$dmKm = [MeasurementManager+DistanceModes]::Meters
+
+Assert-True (([string]$fmtRight.Invoke($null, @('AESA', [single]38873, $dmNm))) -eq 'AESA 21NM') 'HUD right block rounds >=10 NM to integer (no 20.99nm bloat)'
+Assert-True (([string]$fmtRight.Invoke($null, @('IRST', [single]7778, $dmNm))) -eq 'IRST 4.2NM') 'HUD right block keeps 1 decimal under 10 NM'
+Assert-True (([string]$fmtRight.Invoke($null, @('L16', [single]15000, $dmKm))) -eq 'L16 15KM') 'HUD right block respects metric distance mode'
+
+Assert-True (([string]$fmtMicro.Invoke($null, @('AESA', [single]38873, $dmNm))) -eq 'A 21') 'Off-boresight micro-tag uses Option-2 compact format (A 21)'
+Assert-True (([string]$fmtMicro.Invoke($null, @('IRST', [single]7778, $dmNm))) -eq 'I 4.2') 'Off-boresight micro-tag uses 1 decimal under 10 NM (I 4.2)'
+Assert-True (([string]$fmtMicro.Invoke($null, @('L16', [single]59264, $dmNm))) -eq 'L 32') 'Off-boresight micro-tag formats Link-16 as L 32'
+Assert-True (([string]$fmtMicro.Invoke($null, @('DRWR', [single]33336, $dmNm))) -eq 'R 18') 'Off-boresight micro-tag formats DRWR as R 18'
+Assert-True (([string]$fmtMicro.Invoke($null, @('TGP', [single]12964, $dmNm))) -eq 'T 7.0') 'Off-boresight micro-tag formats TGP as T 7.0'
+
+Assert-True (-not [bool]$isOffBore.Invoke($null, @([UnityEngine.Vector3]::forward, [UnityEngine.Vector3]::forward, $false, [single]11.5))) 'On-boresight target inside HUD glass hides diamond micro-tag'
+Assert-True ([bool]$isOffBore.Invoke($null, @([UnityEngine.Vector3]::new(0.5, 0, 0.866).normalized, [UnityEngine.Vector3]::forward, $false, [single]11.5))) '30 deg off-boresight target in JHMCS shows compact micro-tag'
+Assert-True (-not [bool]$isOffBore.Invoke($null, @([UnityEngine.Vector3]::new(0.5, 0, 0.866).normalized, [UnityEngine.Vector3]::forward, $true, [single]11.5))) 'HMCS OFF (masked) keeps HUD diamond clean even when clamped'
+Assert-Near ([UnityEngine.Vector3]::Angle([UnityEngine.Vector3]::forward, $c2[9])) 10.0 0.1 'Clamped angle equals maxMaskedAngle'
+
+# 3. Target 45 deg right while HMCS ON (unmasked) -> full 360 off-boresight, NOT clamped!
+$c3 = [object[]]@(
+    [UnityEngine.Vector3]::zero,
+    [UnityEngine.Vector3]::new(10000, 0, 10000),
+    [UnityEngine.Vector3]::forward,
+    [single]1000, $false, [single]10, [single]0.25, [single]4,
+    [UnityEngine.Vector3]::zero, [UnityEngine.Vector3]::forward, $false, $false
+)
+Assert-True ([bool]$colCue.Invoke($null, $c3)) 'Unmasked JHMCS cue valid'
+Assert-True (-not [bool]$c3[10]) 'Unmasked JHMCS cue NOT clamped at 45 deg off-boresight'
+Assert-Near ([UnityEngine.Vector3]::Angle([UnityEngine.Vector3]::forward, $c3[9])) 45.0 0.1 'JHMCS cue points directly at 45 deg target'
+Assert-True ([bool]$c3[11]) 'Unmasked JHMCS cue stays steady visible (no blink)'
+
+# 4. Bidirectional ARAD <-> TSD unified target selection sync
+$aradToTsd = $hsd.GetMethod('ComputeAradToTsdAction', $staticFlags)
+$tsdToArad = $hsd.GetMethod('ComputeTsdToAradAction', $staticFlags)
+Assert-True ($aradToTsd.Invoke($null, @($true, $true, $false, $true)).ToString() -eq 'SelectTarget') 'ARAD select promotes emitter to TSD when tracked by TSC'
+Assert-True ($aradToTsd.Invoke($null, @($true, $true, $true, $true)).ToString() -eq 'None') 'ARAD select no-ops when TSD already matches'
+Assert-True ($aradToTsd.Invoke($null, @($true, $false, $false, $true)).ToString() -eq 'ClearTarget') 'ARAD select clears stale TSD selection if new emitter is not yet in TSC (prevents silent HARM override)'
+Assert-True ($aradToTsd.Invoke($null, @($false, $false, $true, $true)).ToString() -eq 'ClearTarget') 'ARAD deselect clears TSD when TSD matched that emitter'
+Assert-True ($aradToTsd.Invoke($null, @($false, $false, $false, $true)).ToString() -eq 'None') 'ARAD deselect leaves unrelated TSD track untouched'
+
+Assert-True ($tsdToArad.Invoke($null, @($true, $true, $false)).ToString() -eq 'SelectTarget') 'TSD select mirrors emitting radar onto ARAD'
+Assert-True ($tsdToArad.Invoke($null, @($true, $false, $false)).ToString() -eq 'None') 'TSD select of non-emitting target preserves existing ARAD lock'
+Assert-True ($tsdToArad.Invoke($null, @($false, $false, $true)).ToString() -eq 'ClearTarget') 'TSD clear drops ARAD when ARAD matched cleared emitter'
+Assert-True ($tsdToArad.Invoke($null, @($false, $false, $false)).ToString() -eq 'None') 'TSD clear leaves unrelated ARAD lock untouched'
+
+Write-Output 'F16 Block 70 HSD/TSD projection passed.'
+
+# =========================================================================
+# 6. AN/ASG-34 Legion Pod IRST21 passive detection physics
+# =========================================================================
+$irst = $mod.GetType('F16RealismMod.F16IrstLogic', $true)
+$irstRange = $irst.GetMethod('ComputeMaxDetectionRangeMeters', $staticFlags)
+$irstGimbal = $irst.GetMethod('IsWithinIrstGimbal', $staticFlags)
+
+$rNoseLow = [single]$irstRange.Invoke($null, @([single]250, [single]250, [single]1.0, [single]500, $false))
+$rTailHigh = [single]$irstRange.Invoke($null, @([single]1200, [single]450, [single](-1.0), [single]10000, $false))
+$rNoseSupersonic = [single]$irstRange.Invoke($null, @([single]250, [single]580, [single]1.0, [single]500, $false))
+Assert-True ($rNoseLow -ge 15000 -and $rNoseLow -le 40000) "realistic nose-on low-alt IRST range: $rNoseLow"
+Assert-True ($rTailHigh -gt $rNoseLow * 2.0) "tail AB high-alt IRST range ($rTailHigh) >> nose low ($rNoseLow)"
+Assert-True ($rNoseSupersonic -gt $rNoseLow * 1.25) "supersonic kinetic heating increases nose-on IRST range"
+Assert-True ([bool]$irstGimbal.Invoke($null, @([UnityEngine.Vector3]::new(0.5, 0.2, 0.84).normalized))) 'inside IRST gimbal'
+Assert-True (-not [bool]$irstGimbal.Invoke($null, @([UnityEngine.Vector3]::new(0.95, 0, 0.31).normalized))) 'outside 65 deg az gimbal'
+Write-Output 'F16 Legion Pod IRST21 physics passed.'
+
+# =========================================================================
+# 7. Block 70/72 E12 CFT Mass/TWR, DFLCC AoA/G-limit, External RCS & Weapon Guidance
+# =========================================================================
+$af = $mod.GetType('F16RealismMod.F16AirframeLogic', $true)
+$massTwr = $af.GetMethod('ComputeVehicleMassAndTwr', $staticFlags)
+$gSched = $af.GetMethod('ComputeScheduledGLimit', $staticFlags)
+$extRcs = $af.GetMethod('GetExternalPerMissileRcs', $staticFlags)
+
+# Clean Block 70 F-16 @ 100% internal fuel (3890 L), 131 kN AB thrust -> 12.475 t, TWR ~1.07
+$mClean = [object[]]@($false, [single]1.0, [single]0.0, [single]131.0, [single]0, [single]0, [single]0)
+[void]$massTwr.Invoke($null, $mClean)
+Assert-Near $mClean[4] 3890 0.1 'Clean maxFuel=3890 L'
+Assert-Near $mClean[5] 12.4746 0.01 'Clean full internal mass ~12.475 t'
+Assert-True ($mClean[6] -gt 1.05 -and $mClean[6] -lt 1.10) "Clean full internal AB TWR ~1.07 (got $($mClean[6]))"
+
+# E12 CFT mounted @ 100% fuel (5593 L) -> +0.27 t dry + 1.43 t fuel = 14.175 t, TWR ~0.94
+$mCft = [object[]]@($true, [single]1.0, [single]0.0, [single]131.0, [single]0, [single]0, [single]0)
+[void]$massTwr.Invoke($null, $mCft)
+Assert-Near $mCft[4] 5593 0.1 'E12 CFT maxFuel=5593 L'
+Assert-Near ($mCft[5] - $mClean[5]) 1.7005 0.01 'E12 CFT full adds ~1.70 t (+270 kg dry + 1,430 kg fuel)'
+Assert-True ($mCft[6] -lt $mClean[6] - 0.10) "E12 CFT measurably lowers TWR ($($mClean[6]) -> $($mCft[6]))"
+
+# DFLCC CAT I vs CAT III & AoA taper
+$gCleanLowAoa = [single]$gSched.Invoke($null, @([single]8.0, [single]0.5))
+$gHeavyLowAoa = [single]$gSched.Invoke($null, @([single]8.0, [single]5.5))
+$gHighAoa = [single]$gSched.Invoke($null, @([single]25.5, [single]0.5))
+Assert-Near $gCleanLowAoa 9.0 0.05 'CAT I clean 9G limit'
+Assert-Near $gHeavyLowAoa 6.2 0.05 'CAT III heavy store G limit'
+Assert-True ($gHighAoa -lt 4.0) "high AoA tapers G limit ($gHighAoa)"
+
+# Size-proportional external store RCS
+Assert-True ([single]$extRcs.Invoke($null, @('f16_ext_gbu53x4', 'GBU-53')) -lt 0.5) 'SDB-II low RCS'
+Assert-True ([single]$extRcs.Invoke($null, @('viper_agm89x1', 'AGM-89')) -gt 2.0) 'AGM-89 large RCS'
+
+# GBU-54 LJDAM & AGM-88E AARGM terminal guidance envelopes
+$wg = $mod.GetType('F16RealismMod.F16WeaponGuidanceLogic', $true)
+$ljdamEnv = $wg.GetMethod('IsLaserSpotInLjdamEnvelope', $staticFlags)
+$aargmMmw = $wg.GetMethod('ShouldAargmUseMmwTerminal', $staticFlags)
+$losClear = $wg.GetMethod('IsLinecastClearOfTerrain', $staticFlags)
+Assert-True ([bool]$losClear.Invoke($null, @($false, [UnityEngine.Vector3]::zero, [UnityEngine.Vector3]::new(0, 0, 5000), $false))) 'LOS clear when raycast hits nothing'
+Assert-True ([bool]$losClear.Invoke($null, @($true, [UnityEngine.Vector3]::new(0, 2, 4999), [UnityEngine.Vector3]::new(0, 0, 5000), $false))) 'LOS clear when raycast hits surface/target within 6m of laser spot'
+Assert-True ([bool]$losClear.Invoke($null, @($true, [UnityEngine.Vector3]::new(0, 15, 4920), [UnityEngine.Vector3]::new(0, 0, 5000), $true))) 'LOS clear when raycast hits large target ship/building collider itself (e.g. 80m carrier hull)'
+Assert-True (-not [bool]$losClear.Invoke($null, @($true, [UnityEngine.Vector3]::new(0, 400, 2500), [UnityEngine.Vector3]::new(0, 0, 5000), $false))) 'LOS blocked when raycast hits intervening terrain ridge'
+
+Assert-True ([bool]$ljdamEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4800, 0), [UnityEngine.Vector3]::forward, [UnityEngine.Vector3]::new(0, 0, 4000), [single]18000, [single]70))) 'LJDAM acquires steep 50-deg look-down laser spot immediately after center-HUD level release'
+Assert-True (-not [bool]$ljdamEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 3000, 0), [UnityEngine.Vector3]::forward, [UnityEngine.Vector3]::new(0, 0, -500), [single]18000, [single]70))) 'LJDAM ignores spot behind bomb'
+Assert-True ([bool]$aargmMmw.Invoke($null, @([single]9000, [single]12, [single]2.0, $true))) 'AARGM activates MMW when SAM shuts down'
+Assert-True (-not [bool]$aargmMmw.Invoke($null, @([single]9000, [single]12, [single]0.3, $true))) 'AARGM stays passive ARM while SAM still emitting'
+Assert-True (-not [bool]$aargmMmw.Invoke($null, @([single]9000, [single]12, [single]2.0, $false))) 'AARGM requires LOS for MMW'
+
+$canSwapEng = $af.GetMethod('CanSwapEngineVariant', $staticFlags)
+Assert-True ([bool]$canSwapEng.Invoke($null, @($true, [single]0.0))) 'Engine swap allowed when parked on ground'
+Assert-True (-not [bool]$canSwapEng.Invoke($null, @($true, [single]15.0))) 'Engine swap blocked during taxi/takeoff roll'
+Assert-True (-not [bool]$canSwapEng.Invoke($null, @($false, [single]0.0))) 'Engine swap blocked while airborne'
+
+$gbuModeEnum = $mod.GetType('F16RealismMod.Gbu53GuidanceMode', $true)
+$nextMode = $wg.GetMethod('NextStormBreakerMode', $staticFlags)
+$modeLbl = $wg.GetMethod('GetStormBreakerModeLabel', $staticFlags)
+$smsTag = $wg.GetMethod('GetStormBreakerSmsTag', $staticFlags)
+$hudSub = $wg.GetMethod('GetStormBreakerHudSublabel', $staticFlags)
+$surfRole = $wg.GetMethod('IsStormBreakerSurfaceRole', $staticFlags)
+$sbEnv = $wg.GetMethod('IsStormBreakerMmwTargetInEnvelope', $staticFlags)
+
+$mMmw = [Enum]::Parse($gbuModeEnum, 'Mmw')
+$mGps = [Enum]::Parse($gbuModeEnum, 'Gps')
+$mLaser = [Enum]::Parse($gbuModeEnum, 'Laser')
+$mDumb = [Enum]::Parse($gbuModeEnum, 'Dumb')
+Assert-True ($nextMode.Invoke($null, @($mMmw)) -eq $mGps) 'StormBreaker cycles MMW -> GPS'
+Assert-True ($nextMode.Invoke($null, @($mGps)) -eq $mLaser) 'StormBreaker cycles GPS -> LASER'
+Assert-True ($nextMode.Invoke($null, @($mLaser)) -eq $mDumb) 'StormBreaker cycles LASER -> DUMB'
+Assert-True ($nextMode.Invoke($null, @($mDumb)) -eq $mMmw) 'StormBreaker cycles DUMB -> MMW'
+Assert-True ($modeLbl.Invoke($null, @($mMmw)) -eq 'MMW' -and $modeLbl.Invoke($null, @($mGps)) -eq 'GPS' -and $modeLbl.Invoke($null, @($mLaser)) -eq 'LASER' -and $modeLbl.Invoke($null, @($mDumb)) -eq 'DUMB') 'StormBreaker EQUIP mode labels'
+Assert-True ($smsTag.Invoke($null, @($mMmw)) -eq 'MMW' -and $smsTag.Invoke($null, @($mGps)) -eq 'GPS' -and $smsTag.Invoke($null, @($mLaser)) -eq 'LASR' -and $smsTag.Invoke($null, @($mDumb)) -eq 'DUMB') 'StormBreaker Mini-SMS mode tags'
+Assert-True ($hudSub.Invoke($null, @($mMmw)) -eq "SDB II`nMMW" -and $hudSub.Invoke($null, @($mGps)) -eq "SDB II`nGPS" -and $hudSub.Invoke($null, @($mLaser)) -eq "SDB II`nLASER" -and $hudSub.Invoke($null, @($mDumb)) -eq "SDB II`nDUMB") 'StormBreaker HUD sublabels'
+
+Assert-True ([bool]$surfRole.Invoke($null, @([Actor+Roles]::None))) 'StormBreaker MMW engages static ground structures/tents (Roles.None)'
+Assert-True ([bool]$surfRole.Invoke($null, @([Actor+Roles]::Ground))) 'StormBreaker MMW engages Ground'
+Assert-True ([bool]$surfRole.Invoke($null, @([Actor+Roles]::GroundArmor))) 'StormBreaker MMW engages GroundArmor'
+Assert-True ([bool]$surfRole.Invoke($null, @([Actor+Roles]::Ship))) 'StormBreaker MMW engages Ship'
+Assert-True (-not [bool]$surfRole.Invoke($null, @([Actor+Roles]::Air))) 'StormBreaker MMW ignores Air actors'
+Assert-True (-not [bool]$surfRole.Invoke($null, @([Actor+Roles]::Missile))) 'StormBreaker MMW ignores Missile actors'
+Assert-True ([bool]$sbEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4000, 0), [UnityEngine.Vector3]::new(0, -0.5, 0.866).normalized, [UnityEngine.Vector3]::new(200, 0, 6000), [UnityEngine.Vector3]::new(0, 0, 5800), [single]14000, [single]42, [single]1500, $true))) 'StormBreaker MMW accepts vehicle inside seeker cone & 1.5 km basket'
+Assert-True (-not [bool]$sbEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4000, 0), [UnityEngine.Vector3]::new(0, -0.5, 0.866).normalized, [UnityEngine.Vector3]::new(3000, 0, 6000), [UnityEngine.Vector3]::new(0, 0, 5800), [single]14000, [single]42, [single]1500, $true))) 'StormBreaker MMW rejects vehicle outside 1.5 km basket'
+Assert-True ([bool]$sbEnv.Invoke($null, @([UnityEngine.Vector3]::new(0, 4000, 0), [UnityEngine.Vector3]::new(0, -0.5, 0.866).normalized, [UnityEngine.Vector3]::new(3000, 0, 6000), [UnityEngine.Vector3]::new(0, 0, 5800), [single]14000, [single]42, [single]1500, $false))) 'StormBreaker MMW tracks explicitly designated moving actor beyond initial basket'
+
+$mmwSrc = $wg.GetMethod('SelectStormBreakerMmwBasketSource', $staticFlags)
+Assert-True ($mmwSrc.Invoke($null, @($true, $true, $true, $true, $true)) -eq 'TSD') 'StormBreaker MMW prioritizes TSD target first'
+Assert-True ($mmwSrc.Invoke($null, @($false, $true, $true, $true, $true)) -eq 'SAR') 'StormBreaker MMW prioritizes GND SAR lock over TGP/GPS'
+Assert-True ($mmwSrc.Invoke($null, @($false, $false, $true, $true, $true)) -eq 'TGP-ACTOR') 'StormBreaker MMW prioritizes live hostile TGP actor lock'
+Assert-True ($mmwSrc.Invoke($null, @($false, $false, $false, $true, $true)) -eq 'GPS') 'StormBreaker MMW prioritizes active GPS target over stale post-shack TGP ground point'
+Assert-True ($mmwSrc.Invoke($null, @($false, $false, $false, $false, $true)) -eq 'TGP-PT') 'StormBreaker MMW falls back to bare TGP ground point when no TSD/SAR/GPS target exists'
+Assert-True ($mmwSrc.Invoke($null, @($false, $false, $false, $false, $false)) -eq 'NONE') 'StormBreaker MMW reports NONE when no basket source exists'
+
+Write-Output 'F16 airframe, CFT, RCS & multi-mode weapon guidance passed.'
+
+# =========================================================================
+# 8. Block 70/72 CPD Mini-SMS formatting and wing-planform symmetry
+# =========================================================================
+$sms = $mod.GetType('F16RealismMod.ViperCpdSmsLogic', $true)
+$armBadge = $sms.GetMethod('FormatArmBadge', $staticFlags)
+$abbrev = $sms.GetMethod('AbbreviateStoreName', $staticFlags)
+$wpnStat = $sms.GetMethod('FormatActiveWeaponStatus', $staticFlags)
+$cfgTag = $sms.GetMethod('FormatConfigTag', $staticFlags)
+
+Assert-True ($armBadge.Invoke($null, @($false, $true)) -eq 'SAFE') 'Master Arm OFF always shows SAFE'
+Assert-True ($armBadge.Invoke($null, @($true, $true)) -eq 'RDY') 'Master Arm ON + launch auth shows RDY'
+Assert-True ($armBadge.Invoke($null, @($true, $false)) -eq 'ARM') 'Master Arm ON without launch auth shows ARM'
+
+Assert-True ($abbrev.Invoke($null, @('AIM-120D', 'AIM-120D AMRAAM', 'f16_ext_aim120d')) -eq '120D') 'AIM-120D -> 120D'
+Assert-True ($abbrev.Invoke($null, @('AIM-9X', 'AIM-9X Block II', 'viper_aim9x')) -eq '9X') 'AIM-9X -> 9X'
+Assert-True ($abbrev.Invoke($null, @('IRIS-T', 'IRIS-T (AIRS-T)', 'f16_ext_irist')) -eq 'IR-T') 'IRIS-T -> IR-T (distinct from IRST pod)'
+Assert-True ($abbrev.Invoke($null, @('IRST21', 'AN/ASG-34 Legion Pod', 'f16_ext_legion_irst')) -eq 'IRST') 'Legion Pod -> IRST'
+Assert-True ($abbrev.Invoke($null, @('GBU-54', 'GBU-54 LJDAM', 'f16_ext_gbu54x2')) -eq '54L') 'GBU-54 -> 54L'
+Assert-True ($abbrev.Invoke($null, @('GBU-53', 'StormBreaker SDB II', 'f16_ext_gbu53x4')) -eq '53B') 'GBU-53 -> 53B'
+Assert-True ($abbrev.Invoke($null, @('GBU-39', 'GBU-39 SDB', 'viper_gbu39x4')) -eq 'G39') 'GBU-39x4 -> G39 (never collides with 9X)'
+Assert-True ($abbrev.Invoke($null, @('AIM-9X x2', 'AIM-9X Block II (x2)', 'viper_aim9x_x2')) -eq '9X') 'AIM-9X rack strips x2 while preserving 9X'
+Assert-True ($abbrev.Invoke($null, @('MK-19', 'MK-19 Rack', 'custom_mk19x3')) -eq 'MK19') 'Unknown *9xN store strips xN and never matches 9X'
+Assert-True ($abbrev.Invoke($null, @('GBU-12', 'GBU-12 Paveway II', 'viper_gbu12x2')) -eq 'G12') 'GBU-12 -> G12'
+Assert-True ($abbrev.Invoke($null, @('AGM-88E', 'AGM-88E AARGM', 'f16_ext_agm88e')) -eq '88E') 'AGM-88E -> 88E'
+Assert-True ($abbrev.Invoke($null, @('AGM-88', 'AGM-88C HARM', 'viper_agm88')) -eq '88C') 'AGM-88C -> 88C'
+Assert-True ($abbrev.Invoke($null, @('HTS', 'HARM Targeting System', 'ViperHTS')) -eq 'HTS') 'HTS pod -> HTS (never collides with HARM/88C)'
+Assert-True ($abbrev.Invoke($null, @('TGP', 'AN/AAQ-33 Sniper XR', 'viper_tgp2')) -eq 'TGP') 'Sniper XR -> TGP'
+Assert-True ($abbrev.Invoke($null, @('370 Gal', '370-gal Wing Tank', 'Viper370Gal')) -eq '370G') '370-gal tank -> 370G'
+$safeX = [single]$sms.GetField('BottomCornerSafeX', $staticFlags).GetValue($null)
+Assert-True ($safeX -le 39.0 -and $safeX -ge 34.0) "BottomCornerSafeX inset clear of Tall_MFD curved corners ($safeX)"
+
+Assert-True ($wpnStat.Invoke($null, @('AIM-120D', 4, 'DL')) -eq 'AIM-120D  4  DL') 'Active weapon status format'
+Assert-True ($wpnStat.Invoke($null, @('', 0, '')) -eq 'NO WPN') 'Empty weapon shows NO WPN'
+Assert-True ($cfgTag.Invoke($null, @($true, [single]1.2)) -eq 'CFT CAT I') 'CFT + light stores -> CFT CAT I'
+Assert-True ($cfgTag.Invoke($null, @($false, [single]3.5)) -eq 'CAT III') 'No CFT + heavy stores -> CAT III'
+
+$wingXs = [single[]]$sms.GetField('WingStationX', $staticFlags).GetValue($null)
+Assert-True ($wingXs.Length -eq 8) '8 wing stations mapped'
+for ($i = 0; $i -lt 4; $i++) {
+    Assert-Near ($wingXs[$i] + $wingXs[7 - $i]) 0.0 0.001 "Symmetric wing station X pair $i"
+}
+Write-Output 'F16 Block 70 CPD Mini-SMS formatting passed.'
+
+# =========================================================================
+# 9. Legion Pod Count & Harmony Mono-Safety Audit
+#    VTOL VR Mod Loader's Mono runtime throws PlatformNotSupportedException
+#    (Reflection.Emit) if any HarmonyPatch uses a Transpiler or out/ref __state,
+#    aborting Harmony.PatchAll() mid-assembly.
+# =========================================================================
+$legionType = $mod.GetType('F16RealismMod.F16LegionPodEquip', $true)
+$legionObj = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($legionType)
+Assert-True ($legionObj.GetCount() -eq 1) "F16LegionPodEquip.GetCount() must be 1 for stock SMS 'x1' (got $($legionObj.GetCount()))"
+Assert-True ($legionObj.GetMaxCount() -eq 1) "F16LegionPodEquip.GetMaxCount() must be 1 (got $($legionObj.GetMaxCount()))"
+
+$searchDirs = @(
+    $Managed,
+    (Join-Path (Split-Path $Managed -Parent) 'Loader'),
+    'C:\Program Files (x86)\Steam\steamapps\common\VTOL VR Mod Loader\Managed'
+) | Where-Object { Test-Path $_ }
+[AppDomain]::CurrentDomain.add_AssemblyResolve({
+    param($s, $e)
+    $dllName = ($e.Name -split ',')[0] + '.dll'
+    foreach ($d in $searchDirs) {
+        $cand = Join-Path $d $dllName
+        if (Test-Path $cand) { return [Reflection.Assembly]::LoadFrom($cand) }
+    }
+    return $null
+})
+
+$patchFlags = [Reflection.BindingFlags]'Public,NonPublic,Static,DeclaredOnly'
+$patchNames = 'Prefix', 'Postfix', 'Finalizer', 'Transpiler'
+try { $allModTypes = $mod.GetTypes() }
+catch [Reflection.ReflectionTypeLoadException] { $allModTypes = $_.Exception.Types | Where-Object { $_ } }
+
+$patchCount = 0
+$checkedAradDeselect = $false
+$checkedViperShield = $false
+foreach ($t in $allModTypes) {
+    if ($t.Name -notlike '*Patch*') { continue }
+    $hasHarmonyMethod = $false
+    foreach ($pm in $t.GetMethods($patchFlags)) {
+        if ($patchNames -notcontains $pm.Name) { continue }
+        $hasHarmonyMethod = $true
+        Assert-True ($pm.Name -ne 'Transpiler') "Forbidden Harmony Transpiler on $($t.Name).$($pm.Name)"
+        try { $params = $pm.GetParameters() } catch [IO.FileNotFoundException] { continue }
+        foreach ($p in $params) {
+            Assert-True (-not $p.IsOut) "Forbidden out parameter '$($p.Name)' on $($t.Name).$($pm.Name) (breaks VTOL VR Mono)"
+            Assert-True ($p.Name -ne '__state') "Forbidden __state parameter on $($t.Name).$($pm.Name) (breaks VTOL VR Mono)"
+            Assert-True ($p.Name -ne '__args') "Forbidden __args parameter on $($t.Name).$($pm.Name) (breaks VTOL VR Mono)"
+        }
+    }
+    if ($hasHarmonyMethod) {
+        $patchCount++
+        if ($t.Name -eq 'MFDAntiRadarAttackDisplay_DeselectTarget_ViperHsd_Patch') { $checkedAradDeselect = $true }
+        if ($t.Name -eq 'PlayerVehicleSetup_SetupForFlight_ViperShield_Patch') { $checkedViperShield = $true }
+    }
+}
+Assert-True ($patchCount -ge 38) "Expected >=38 HarmonyPatch classes audited (got $patchCount)"
+Assert-True $checkedAradDeselect 'Did not inspect MFDAntiRadarAttackDisplay_DeselectTarget_ViperHsd_Patch'
+Assert-True $checkedViperShield 'Did not inspect PlayerVehicleSetup_SetupForFlight_ViperShield_Patch'
+Write-Output "F16 LegionPod x1 & Harmony Mono-safety audit passed ($patchCount patch classes: 0 Transpilers, 0 out/__state/__args)."
+Write-Output 'ALL F-16C/D Block 70/72 regression checks PASSED.'
