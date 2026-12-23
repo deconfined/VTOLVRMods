@@ -1,0 +1,7 @@
+v2.1.0 — Viper Shield and ALQ-184 integration
+
+- Added EW > L5 POD when the ALQ-184 is fitted on HP 6. Use L5 BACK to return to Viper Shield.
+- MAN keeps the original cockpit programs and lets you control both pod transmitters directly using ARAD, TSD, TGP or GPS targets.
+- AUTO assigns additional threats not already covered by Viper Shield, respecting the pod's supported bands and field of view. Power up the pod and check XMIT on both pages.
+- OFF powers down the pod. STOP on the main EW page inhibits both systems.
+- With a pod fitted, the HUD and TSD show INT, POD or BOTH to identify which system is transmitting.

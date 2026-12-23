@@ -17,6 +17,17 @@ namespace F16RealismMod
         Standby = 4   // Passive DRWR only, all jammers inhibited
     }
 
+    internal struct ViperThreat
+    {
+        internal ModuleRWR.RWRContact Contact;
+        internal EMBands Band;
+        internal bool IsLocked;
+        internal float DistanceMeters;
+        internal float Score;
+        internal bool PodEligible;
+        internal bool Claimed;
+    }
+
     /// <summary>
     /// Pure-managed threat scoring and EM-band classification for AN/ALQ-254(V)1 Viper Shield.
     /// </summary>
@@ -138,19 +149,50 @@ namespace F16RealismMod
             return RadarJammer.TransmitModes.NOISE;
         }
 
-        internal static string FormatHudIndicator(bool isTransmitting, string primaryTargetSymbol, int activeTxCount)
+        // A nonnegative current index is the hold pass. A displaced channel must wait
+        // for the fill pass so it cannot steal another channel's stable assignment.
+        internal static int ClaimThreat(List<ViperThreat> ranked, bool forPod, int current, float elapsed)
         {
-            if (!isTransmitting)
-                return null;
+            int best = -1;
+            for (int i = 0; i < ranked.Count; i++)
+            {
+                if (ranked[i].Claimed || (forPod && !ranked[i].PodEligible)) continue;
+                best = i;
+                break;
+            }
+            if (best < 0) return -1;
+            if (current >= 0 && current != best)
+            {
+                var held = ranked[current];
+                var next = ranked[best];
+                if (held.Claimed || (forPod && !held.PodEligible) ||
+                    !ShouldHoldCurrentTarget(true, held.IsLocked, held.Score, next.IsLocked, next.Score, elapsed))
+                    return -1;
+                best = current;
+            }
+            var chosen = ranked[best];
+            chosen.Claimed = true;
+            ranked[best] = chosen;
+            return best;
+        }
+
+        internal static string TransmissionTag(bool hasPod, bool internalActive, bool podActive)
+        {
+            if (podActive) return internalActive ? "BOTH" : "POD";
+            return internalActive ? (hasPod ? "INT" : "XMIT") : "RDY";
+        }
+
+        internal static string FormatHudIndicator(string source, string primaryTargetSymbol, int activeTxCount)
+        {
+            if (activeTxCount == 0) return null;
+            string label = "EW " + source;
 
             string sym = string.IsNullOrEmpty(primaryTargetSymbol) ? string.Empty : primaryTargetSymbol.Trim().ToUpperInvariant();
             if (sym.Length > 6)
                 sym = sym.Substring(0, 6);
 
-            if (sym.Length == 0)
-                return "EW XMIT";
-
-            return activeTxCount > 1 ? "EW XMIT " + sym + "+" : "EW XMIT " + sym;
+            if (sym.Length == 0) return label;
+            return label + " " + sym + (activeTxCount > 1 ? "+" : "");
         }
     }
 
@@ -186,10 +228,11 @@ namespace F16RealismMod
                     UnityEngine.Object.Destroy(c);
                 }
             }
+            ViperPodPanel.Cleanup();
         }
     }
 
-    internal sealed class ViperShieldController : MonoBehaviour
+    internal sealed partial class ViperShieldController : MonoBehaviour
     {
         private static readonly System.Reflection.MethodInfo ReIndexJammersMethod =
             AccessTools.Method(typeof(ElectronicWarfareController), "ReIndexJammers");
@@ -197,16 +240,6 @@ namespace F16RealismMod
             AccessTools.Method(typeof(ElectronicWarfareController), "AddListeners", new[] { typeof(RadarJammer.JTransmitter) });
         private static readonly System.Reflection.MethodInfo EnsureTransmitterSelectedMethod =
             AccessTools.Method(typeof(ElectronicWarfareController), "EnsureTransmitterSelected");
-
-        private struct ThreatCandidate
-        {
-            internal Actor Actor;
-            internal string Symbol;
-            internal EMBands Band;
-            internal bool IsLocked;
-            internal float DistanceMeters;
-            internal float Score;
-        }
 
         private bool initStarted;
         private bool initialized;
@@ -237,7 +270,9 @@ namespace F16RealismMod
         private bool masterXmitEnabled = true;
         private RadarJammer.TransmitModes tx0PreferredMode = RadarJammer.TransmitModes.DRFM;
         private RadarJammer.TransmitModes tx1PreferredMode = RadarJammer.TransmitModes.NOISE;
-        private readonly List<ThreatCandidate> sortedThreats = new List<ThreatCandidate>();
+        private readonly List<ViperThreat> sortedThreats = new List<ViperThreat>();
+        private readonly HashSet<Actor> seenEmitters = new HashSet<Actor>();
+        private readonly int[] chosenThreatIdx = new int[2];
         private readonly float[] txAssignedTime = new float[2];
         private float nextEvalTime;
         private float nextUiRefreshTime;
@@ -258,23 +293,12 @@ namespace F16RealismMod
         private bool lampDrivenByViper;
         private GameObject hudEwRoot;
         private Text hudEwText;
-        private string lastHudEwText;
+        private string lastHudSource, lastHudSymbol;
+        private int lastHudCount;
 
         internal ViperShieldMode Mode => shieldMode;
         internal bool MasterXmitEnabled => masterXmitEnabled;
-        internal bool IsTransmitting
-        {
-            get
-            {
-                if (internalJammer == null || internalJammer.transmitters == null) return false;
-                for (int i = 0; i < internalJammer.transmitters.Length; i++)
-                {
-                    if (internalJammer.transmitters[i] != null && internalJammer.transmitters[i].isTransmitting)
-                        return true;
-                }
-                return false;
-            }
-        }
+        internal string TransmissionTag { get; private set; } = "RDY";
 
         public void InitializeForVehicle(GameObject f16Root)
         {
@@ -396,6 +420,7 @@ namespace F16RealismMod
 
             // 4. Build dedicated "EW" MFD page on MFDHome -> T3
             BuildEwMfdPage(localTf);
+            BindPodPanel(localTf);
 
             // 5. Wire physical left-dash ECM XMIT lamp & collimated HUD annunciator
             BindCockpitEcmLamp(localTf);
@@ -424,13 +449,6 @@ namespace F16RealismMod
             return eq != null && F16VehicleUtil.StripClone(eq.gameObject.name).Equals("ViperHTS", StringComparison.OrdinalIgnoreCase);
         }
 
-        private bool HasExternalJammerEquipped()
-        {
-            if (wm == null) return false;
-            HPEquippable eq = wm.GetEquip(6);
-            return eq != null && eq is HPEquipJammer;
-        }
-
         /// <summary>
         /// Commands Viper Shield TX0 (or TX1 if TX0 is occupied on a different threat) to jam a specific
         /// TacticalSituationController track (invoked from TSD -> L5 "JAM" or EW -> R1).
@@ -440,9 +458,13 @@ namespace F16RealismMod
             if (!initialized || shutdown || internalJammer == null || internalJammer.transmitters == null || info == null || info.actor == null)
                 return false;
 
-            masterXmitEnabled = true;
-            if (shieldMode == ViperShieldMode.Standby)
+            // A deliberate single-track JAM must not silently rearm the automatic pod.
+            if (!masterXmitEnabled || shieldMode == ViperShieldMode.Standby)
+            {
+                masterXmitEnabled = true;
                 shieldMode = ViperShieldMode.Manual;
+                RefreshEwButtons();
+            }
 
             int txIdx = 0;
             if (internalJammer.transmitters.Length > 1 &&
@@ -465,13 +487,17 @@ namespace F16RealismMod
 
             // Prefer ARAD target mode when the emitter is active on RWR (supports both DRFM & NOISE even
             // without own-ship radar track); fall back to TSD target mode otherwise (NOISE if !info.radar).
-            string rwrSym = FindActiveRwrSymbol(info.actor);
+            var contact = FindActiveContact(info.actor);
+            if (podControl.Mode == ViperPodMode.Auto && pod != null && pod.transmitters != null)
+                foreach (var external in pod.transmitters)
+                    if (external != null && external.isTransmitting && external.aradTarget == info.actor)
+                        pod.StopJam(external.index);
             tx.SetEMBand(band);
             tx.power = 1.0f;
-            if (rwrSym != null)
+            if (contact != null)
             {
                 tx.mode = desiredMode;
-                tx.SetARADTarget(info.actor, rwrSym, false);
+                tx.SetARADTarget(info.actor, ContactSymbol(contact), false);
             }
             else
             {
@@ -488,40 +514,46 @@ namespace F16RealismMod
             return true;
         }
 
-        private string FindActiveRwrSymbol(Actor target)
+        private static string ContactSymbol(ModuleRWR.RWRContact c) =>
+            !string.IsNullOrEmpty(c.radarSymbol) ? c.radarSymbol : c.radarActor != null ? c.radarActor.actorName : "UNK";
+
+        private ModuleRWR.RWRContact FindActiveContact(Actor target)
         {
             if (rwr == null || rwr.contacts == null || target == null) return null;
             for (int i = 0; i < rwr.contacts.Length; i++)
             {
                 ModuleRWR.RWRContact c = rwr.contacts[i];
                 if (c != null && c.active && c.radarActor == target)
-                    return string.IsNullOrEmpty(c.radarSymbol) ? target.actorName : c.radarSymbol;
+                    return c;
             }
             return null;
         }
 
-        internal void StopAllJamming()
+        private void StopManagedJamming()
         {
+            if (podControl.Mode == ViperPodMode.Auto) StopPod(false);
             if (internalJammer == null || internalJammer.transmitters == null) return;
-            bool stoppedAny = false;
-            for (int i = 0; i < internalJammer.transmitters.Length; i++)
-            {
-                var tx = internalJammer.transmitters[i];
-                if (tx != null && tx.isTransmitting)
-                {
-                    try { internalJammer.StopJam(i); } catch { }
-                    stoppedAny = true;
-                }
-            }
-            if (stoppedAny)
-                RefreshEwPageDisplay();
+            foreach (var tx in internalJammer.transmitters)
+                if (tx != null && tx.isTransmitting) internalJammer.StopJam(tx.index);
+        }
+
+        private void StopAllJamming()
+        {
+            masterXmitEnabled = false;
+            StopManagedJamming();
+            InhibitPod();
+            RefreshEwButtons();
+            RefreshEwPageDisplay();
         }
 
         public void CycleMode()
         {
             shieldMode = (ViperShieldMode)(((int)shieldMode + 1) % 5);
             if (shieldMode == ViperShieldMode.Standby)
-                StopAllJamming();
+                StopManagedJamming();
+            else if (shieldMode == ViperShieldMode.Manual && podControl.Mode == ViperPodMode.Auto)
+                StopPod(false);
+            nextEvalTime = Time.time;
             RefreshEwButtons();
             RefreshEwPageDisplay();
         }
@@ -530,7 +562,8 @@ namespace F16RealismMod
         {
             masterXmitEnabled = !masterXmitEnabled;
             if (!masterXmitEnabled)
-                StopAllJamming();
+                StopManagedJamming();
+            nextEvalTime = Time.time;
             RefreshEwButtons();
             RefreshEwPageDisplay();
         }
@@ -580,14 +613,15 @@ namespace F16RealismMod
             {
                 nextEvalTime = Time.time + 0.35f;
                 ApplyDrwrSpecs();
+                SyncPodEquipment();
                 EvaluateAutoSelfProtect();
             }
 
-            if (registeredEwPage != null && registeredEwPage.Page != null && registeredEwPage.Page.isOpen &&
-                Time.time >= nextUiRefreshTime)
+            if (Time.time >= nextUiRefreshTime)
             {
                 nextUiRefreshTime = Time.time + 0.20f;
-                RefreshEwPageDisplay();
+                if (registeredEwPage != null && registeredEwPage.Page.isOpen) RefreshEwPageDisplay();
+                RefreshPodPage();
             }
         }
 
@@ -695,50 +729,32 @@ namespace F16RealismMod
             }
         }
 
-        private bool HasExternalJammerTransmitting()
+        private static int ActiveTransmitters(RadarJammer jammer, ref string primarySym)
         {
-            if (ewCon == null || ewCon.allJammers == null) return false;
-            for (int i = 0; i < ewCon.allJammers.Count; i++)
+            if (jammer == null || jammer.transmitters == null) return 0;
+            int count = 0;
+            foreach (var tx in jammer.transmitters)
             {
-                RadarJammer rj = ewCon.allJammers[i];
-                if (rj == null || rj == internalJammer || rj.transmitters == null) continue;
-                for (int t = 0; t < rj.transmitters.Length; t++)
-                {
-                    if (rj.transmitters[t] != null && rj.transmitters[t].isTransmitting)
-                        return true;
-                }
+                if (tx == null || !tx.isTransmitting) continue;
+                count++;
+                if (primarySym != null) continue;
+                if (!string.IsNullOrEmpty(tx.aradTargetSymbol)) primarySym = tx.aradTargetSymbol;
+                else if (tx.aradTarget != null) primarySym = tx.aradTarget.actorName;
+                else if (tx.tsdTarget != null && tx.tsdTarget.actor != null) primarySym = tx.tsdTarget.actor.actorName;
             }
-            return false;
+            return count;
         }
 
         private void UpdateCockpitLampAndHud()
         {
-            int activeCount = 0;
             string primarySym = null;
+            int onboard = ActiveTransmitters(internalJammer, ref primarySym);
+            int external = ActiveTransmitters(pod, ref primarySym);
+            int activeCount = onboard + external;
+            TransmissionTag = ViperShieldLogic.TransmissionTag(pod != null, onboard > 0, external > 0);
 
-            if (internalJammer != null && internalJammer.transmitters != null)
-            {
-                for (int i = 0; i < internalJammer.transmitters.Length; i++)
-                {
-                    RadarJammer.JTransmitter tx = internalJammer.transmitters[i];
-                    if (tx == null || !tx.isTransmitting) continue;
-                    activeCount++;
-                    if (primarySym == null)
-                    {
-                        if (!string.IsNullOrEmpty(tx.aradTargetSymbol))
-                            primarySym = tx.aradTargetSymbol;
-                        else if (tx.aradTarget != null)
-                            primarySym = tx.aradTarget.actorName;
-                        else if (tx.tsdTarget != null && tx.tsdTarget.actor != null)
-                            primarySym = tx.tsdTarget.actor.actorName;
-                    }
-                }
-            }
-
-            bool viperXmit = activeCount > 0;
-
-            // 1. Physical left-dash ECM XMIT lamp (runs in LateUpdate so base ViperJammingSystem never extinguishes it)
-            if (viperXmit)
+            // The dash lamp is shared with the native pod; the HUD identifies the source.
+            if (activeCount > 0)
             {
                 if (ecmXmitLight != null)
                 {
@@ -755,52 +771,47 @@ namespace F16RealismMod
             }
             else if (lampDrivenByViper)
             {
-                if (!HasExternalJammerTransmitting())
-                {
-                    if (ecmXmitLight != null)
-                        ecmXmitLight.TurnOff();
-                    else if (ecmXmitRenderer != null)
-                        ecmXmitRenderer.SetPropertyBlock(null);
-                }
+                if (ecmXmitLight != null) ecmXmitLight.TurnOff();
+                else if (ecmXmitRenderer != null) ecmXmitRenderer.SetPropertyBlock(null);
                 lampDrivenByViper = false;
             }
 
             // 2. Collimated HUD EW XMIT cue
-            if (hudEwRoot != null && hudEwText != null)
+            if (hudEwRoot != null && hudEwText != null &&
+                (lastHudSource != TransmissionTag || lastHudSymbol != primarySym || lastHudCount != activeCount))
             {
-                string label = ViperShieldLogic.FormatHudIndicator(viperXmit, primarySym, activeCount);
-                if (!string.IsNullOrEmpty(label))
-                {
-                    if (!string.Equals(lastHudEwText, label, StringComparison.Ordinal))
-                    {
-                        hudEwText.text = label;
-                        lastHudEwText = label;
-                    }
-                    if (!hudEwRoot.activeSelf) hudEwRoot.SetActive(true);
-                }
-                else if (hudEwRoot.activeSelf)
-                {
-                    hudEwRoot.SetActive(false);
-                }
+                lastHudSource = TransmissionTag;
+                lastHudSymbol = primarySym;
+                lastHudCount = activeCount;
+                if (activeCount > 0)
+                    hudEwText.text = ViperShieldLogic.FormatHudIndicator(TransmissionTag, primarySym, activeCount);
+                hudEwRoot.SetActive(activeCount > 0);
             }
         }
 
         private void EvaluateAutoSelfProtect()
         {
-            if (internalJammer == null || internalJammer.transmitters == null || rwr == null)
-                return;
-
-            if (!masterXmitEnabled || shieldMode == ViperShieldMode.Standby)
+            sortedThreats.Clear();
+            seenEmitters.Clear();
+            if (!masterXmitEnabled || shieldMode == ViperShieldMode.Standby || rwr == null)
             {
-                StopAllJamming();
+                StopManagedJamming();
                 return;
             }
+            if (shieldMode == ViperShieldMode.Manual) return;
 
-            if (shieldMode == ViperShieldMode.Manual)
-                return;
-
-            // Collect live RWR threats
-            sortedThreats.Clear();
+            bool coordinated = PodCoordinated;
+            if (podControl.Mode == ViperPodMode.Auto && !coordinated) StopPod(false);
+            // An independently operated pod gets first claim on its own active targets.
+            if (podControl.Mode == ViperPodMode.Manual && pod != null && pod.transmitters != null)
+            {
+                foreach (var tx in pod.transmitters)
+                {
+                    if (tx == null || !tx.isTransmitting) continue;
+                    if (tx.aradTarget != null) seenEmitters.Add(tx.aradTarget);
+                    else if (tx.tsdTarget != null && tx.tsdTarget.actor != null) seenEmitters.Add(tx.tsdTarget.actor);
+                }
+            }
             ModuleRWR.RWRContact[] contacts = rwr.contacts;
             Vector3 myPos = myActor.position;
 
@@ -827,143 +838,75 @@ namespace F16RealismMod
                     if (shieldMode == ViperShieldMode.AutoDrfm && !c.locked && dist > 45000f)
                         continue;
 
-                    sortedThreats.Add(new ThreatCandidate
+                    if (!seenEmitters.Add(a)) continue;
+                    var band = ViperShieldLogic.ClassifyBand(c.frequency, isAir, isShip);
+                    sortedThreats.Add(new ViperThreat
                     {
-                        Actor = a,
-                        Symbol = string.IsNullOrEmpty(c.radarSymbol) ? "UNK" : c.radarSymbol,
-                        Band = ViperShieldLogic.ClassifyBand(c.frequency, isAir, isShip),
+                        Contact = c,
+                        Band = band,
                         IsLocked = c.locked,
                         DistanceMeters = dist,
-                        Score = score
+                        Score = score,
+                        PodEligible = coordinated && pod.CanJamBand(band) && pod.IsTargetInFOV(c.estimatedPosition)
                     });
                 }
             }
 
             sortedThreats.Sort((a, b) => b.Score.CompareTo(a.Score));
 
-            int txCount = internalJammer.transmitters.Length;
+            AssignAutoChannels(internalJammer, txAssignedTime, false);
+            if (coordinated) AssignAutoChannels(pod, podAssignedTime, true);
+        }
+
+        private void AssignAutoChannels(RadarJammer jammer, float[] assignedTime, bool forPod)
+        {
+            if (jammer == null || !jammer.jammerReady || jammer.transmitters == null) return;
+            int txCount = Math.Min(jammer.transmitters.Length, assignedTime.Length);
             float now = Time.time;
 
-            // Track which sortedThreats indices are already claimed so TX0 and TX1 never double-jam one emitter
-            // and existing assignments stay sticky across small score/lock jitter.
-            int[] chosenThreatIdx = new int[txCount];
-            for (int t = 0; t < txCount; t++) chosenThreatIdx[t] = -1;
-
-            // Pass 1: preserve active transmitters whose current emitter is still valid and within hysteresis
             for (int t = 0; t < txCount; t++)
             {
-                RadarJammer.JTransmitter tx = internalJammer.transmitters[t];
-                if (tx == null || !tx.isTransmitting || tx.aradTarget == null)
-                    continue;
-
-                int curIdx = -1;
+                chosenThreatIdx[t] = -1;
+                var tx = jammer.transmitters[t];
+                if (tx == null || !tx.isTransmitting || tx.aradTarget == null) continue;
                 for (int i = 0; i < sortedThreats.Count; i++)
                 {
-                    if (sortedThreats[i].Actor == tx.aradTarget)
-                    {
-                        curIdx = i;
-                        break;
-                    }
-                }
-                if (curIdx < 0)
-                    continue;
-
-                // Compare against highest-scoring threat not already assigned to another transmitter
-                int bestIdx = -1;
-                for (int i = 0; i < sortedThreats.Count; i++)
-                {
-                    bool claimed = false;
-                    for (int k = 0; k < t; k++)
-                    {
-                        if (chosenThreatIdx[k] == i) { claimed = true; break; }
-                    }
-                    if (!claimed) { bestIdx = i; break; }
-                }
-
-                float elapsed = t < txAssignedTime.Length ? (now - txAssignedTime[t]) : 999f;
-                bool hold = bestIdx < 0 || bestIdx == curIdx ||
-                    ViperShieldLogic.ShouldHoldCurrentTarget(
-                        true,
-                        sortedThreats[curIdx].IsLocked,
-                        sortedThreats[curIdx].Score,
-                        sortedThreats[bestIdx].IsLocked,
-                        sortedThreats[bestIdx].Score,
-                        elapsed);
-
-                if (hold)
-                    chosenThreatIdx[t] = curIdx;
-            }
-
-            // Pass 2: fill any unassigned transmitters with highest remaining threats
-            for (int t = 0; t < txCount; t++)
-            {
-                if (chosenThreatIdx[t] >= 0) continue;
-                for (int i = 0; i < sortedThreats.Count; i++)
-                {
-                    bool claimed = false;
-                    for (int k = 0; k < txCount; k++)
-                    {
-                        if (chosenThreatIdx[k] == i) { claimed = true; break; }
-                    }
-                    if (!claimed)
-                    {
-                        chosenThreatIdx[t] = i;
-                        break;
-                    }
+                    if (sortedThreats[i].Contact.radarActor != tx.aradTarget) continue;
+                    chosenThreatIdx[t] = ViperShieldLogic.ClaimThreat(sortedThreats, forPod, i, now - assignedTime[t]);
+                    break;
                 }
             }
 
-            // Pass 3: apply only actual state transitions — never touch steady transmitting channels
             for (int t = 0; t < txCount; t++)
             {
-                RadarJammer.JTransmitter tx = internalJammer.transmitters[t];
+                var tx = jammer.transmitters[t];
                 if (tx == null) continue;
-
                 int idx = chosenThreatIdx[t];
-                if (idx >= 0)
+                if (idx < 0) idx = ViperShieldLogic.ClaimThreat(sortedThreats, forPod, -1, 0f);
+                if (idx < 0)
                 {
-                    ThreatCandidate threat = sortedThreats[idx];
-                    RadarJammer.TransmitModes desiredMode = ViperShieldLogic.SelectTransmitMode(shieldMode, threat.IsLocked);
-                    bool sameActor = tx.aradTarget == threat.Actor;
-                    float elapsed = t < txAssignedTime.Length ? (now - txAssignedTime[t]) : 999f;
-
-                    if (!ViperShieldLogic.NeedsTransmitterRestart(
-                        tx.isTransmitting,
-                        sameActor,
-                        tx.mode,
-                        desiredMode,
-                        tx.emBand,
-                        threat.Band,
-                        elapsed))
-                    {
-                        continue;
-                    }
-
-                    if (tx.isTransmitting)
-                        try { internalJammer.StopJam(t); } catch { }
-
-                    tx.SetEMBand(threat.Band);
-                    tx.mode = desiredMode;
-                    tx.power = 1.0f;
-                    tx.SetARADTarget(threat.Actor, threat.Symbol, false);
-                    internalJammer.BeginJam(t);
-                    if (t < txAssignedTime.Length)
-                        txAssignedTime[t] = now;
+                    if (tx.isTransmitting) jammer.StopJam(t);
+                    continue;
                 }
-                else if (tx.isTransmitting)
-                {
-                    internalJammer.StopJam(t);
-                }
+                var threat = sortedThreats[idx];
+                var contact = threat.Contact;
+                var mode = ViperShieldLogic.SelectTransmitMode(shieldMode, threat.IsLocked);
+                if (!ViperShieldLogic.NeedsTransmitterRestart(tx.isTransmitting, tx.aradTarget == contact.radarActor,
+                    tx.mode, mode, tx.emBand, threat.Band, now - assignedTime[t])) continue;
+
+                if (tx.isTransmitting) jammer.StopJam(t);
+                tx.SetEMBand(threat.Band);
+                tx.mode = mode;
+                if (!forPod) tx.power = 1.0f;
+                tx.SetARADTarget(contact.radarActor, ContactSymbol(contact), false);
+                tx.UpdateTargetData(contact.estimatedPosition, contact.detectedVelocity);
+                if (jammer.BeginJam(t)) assignedTime[t] = now;
             }
         }
 
-        private void BuildEwMfdPage(Transform localTf)
+        private static MFDPage CreateEwPage(MFDManager mgr, string objectName, string pageName)
         {
-            MFDManager mgr = F16VehicleUtil.FindPrimaryMfdManager(localTf);
-            if (mgr == null) return;
-
-            Font font = F16VehicleUtil.FindCockpitFont(localTf);
-            GameObject pageGo = new GameObject("F16_ViperShield_EWPage", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+            GameObject pageGo = new GameObject(objectName, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
             pageGo.layer = mgr.gameObject.layer;
             pageGo.transform.SetParent(mgr.transform, false);
             pageGo.SetActive(false);
@@ -982,7 +925,17 @@ namespace F16RealismMod
             bg.color = Color.black;
             bg.raycastTarget = false;
 
-            MFDPage ewPage = F16VehicleUtil.CreateRuntimeMfdPage(pageGo, "ewShield", false);
+            return F16VehicleUtil.CreateRuntimeMfdPage(pageGo, pageName, false);
+        }
+
+        private void BuildEwMfdPage(Transform localTf)
+        {
+            MFDManager mgr = F16VehicleUtil.FindPrimaryMfdManager(localTf);
+            if (mgr == null) return;
+
+            Font font = F16VehicleUtil.FindCockpitFont(localTf);
+            MFDPage ewPage = CreateEwPage(mgr, "F16_ViperShield_EWPage", "ewShield");
+            var pageRt = ewPage.GetComponent<RectTransform>();
 
             ewHeaderText = CreateEwLabel(pageRt, "Header", new Vector2(0f, 40f), new Vector2(64f, 7f), font, 3.4f, TextAnchor.MiddleCenter, new Color(0.25f, 1.0f, 0.45f, 1f));
             ewHeaderText.text = "AN/ALQ-254 VIPER SHIELD";
@@ -1000,7 +953,8 @@ namespace F16RealismMod
             stopAllBtn = MakeEwBtn(ewPage, MFD.MFDButtons.R2, "STOP", "Stop All Jamming", StopAllJamming);
 
             ewPage.OnActivatePage.AddListener(RefreshEwPageDisplay);
-            registeredEwPage = new F16RegisteredMfdPage(mgr, ewPage, MFD.MFDButtons.T3, "EW", "AN/ALQ-254(V)1 Viper Shield EW");
+            registeredEwPage = new F16RegisteredMfdPage(mgr, ewPage, MFD.MFDButtons.T3, "EW", "AN/ALQ-254(V)1 Viper Shield EW", "JAMMER");
+            BuildPodPage(mgr, font);
             RefreshEwPageDisplay();
         }
 
@@ -1068,52 +1022,54 @@ namespace F16RealismMod
         private void RefreshEwPageDisplay()
         {
             if (ewStatusText == null) return;
-            string extNote = HasExternalJammerEquipped() ? " +POD" : string.Empty;
             string htsNote = HasHtsEquipped() ? " HTS+" : string.Empty;
-            ewStatusText.text = "MODE:" + GetModeShortLabel() + "  XMIT:" + (masterXmitEnabled ? "ARM" : "INH") +
-                                "  APG83:SYNC" + extNote + htsNote;
+            ewStatusText.text = GetModeShortLabel() + "  XMIT:" + (masterXmitEnabled ? "ARM" : "INH") +
+                                (pod != null ? "  EW:" + TransmissionTag : "  APG83:SYNC") + htsNote;
 
-            ewTx0Text.text = FormatTransmitterLine(0);
-            ewTx1Text.text = FormatTransmitterLine(1);
+            ewTx0Text.text = FormatTransmitterLine(internalJammer, 0);
+            ewTx1Text.text = FormatTransmitterLine(internalJammer, 1);
 
             if (ewThreatsText != null)
             {
-                if (sortedThreats.Count == 0)
+                var sb = new System.Text.StringBuilder();
+                if (pod != null)
                 {
-                    ewThreatsText.text = "DRWR THREATS: CLEAR\n(360 DEG LOW/MID/HIGH DRFM READY)";
+                    sb.Append("POD ").Append(podControl.Label).Append("  ").Append(PodStatusLabel()).Append('\n');
+                    sb.Append(FormatTransmitterLine(pod, 0)).Append('\n');
+                    sb.Append(FormatTransmitterLine(pod, 1)).Append('\n');
                 }
-                else
+                sb.Append("DRWR THREATS:").Append(sortedThreats.Count == 0 ? " CLEAR" : "");
+                int max = Mathf.Min(sortedThreats.Count, 4);
+                for (int i = 0; i < max; i++)
                 {
-                    System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                    sb.Append("DRWR PRIORITY THREATS:\n");
-                    int max = Mathf.Min(sortedThreats.Count, 4);
-                    for (int i = 0; i < max; i++)
-                    {
-                        ThreatCandidate th = sortedThreats[i];
-                        sb.Append(i + 1).Append(". ").Append(th.Symbol)
-                          .Append(" [").Append(th.Band.ToString().ToUpperInvariant()).Append("] ")
-                          .Append(Mathf.RoundToInt(th.DistanceMeters / 1000f)).Append("km")
-                          .Append(th.IsLocked ? " *LOCK*" : " TRK");
-                        if (i + 1 < max) sb.Append('\n');
-                    }
-                    ewThreatsText.text = sb.ToString();
+                    var th = sortedThreats[i];
+                    sb.Append('\n').Append(i + 1).Append(". ").Append(ContactSymbol(th.Contact))
+                      .Append(" [").Append(th.Band.ToString().ToUpperInvariant()).Append("] ")
+                      .Append(Mathf.RoundToInt(th.DistanceMeters / 1000f)).Append("km")
+                      .Append(th.IsLocked ? " *LOCK*" : " TRK");
                 }
+                ewThreatsText.text = sb.ToString();
             }
         }
 
-        private string FormatTransmitterLine(int idx)
+        private static string FormatTransmitterLine(RadarJammer jammer, int idx)
         {
-            if (internalJammer == null || internalJammer.transmitters == null || idx >= internalJammer.transmitters.Length)
+            if (jammer == null || jammer.transmitters == null || idx >= jammer.transmitters.Length)
                 return "TX" + (idx + 1) + ": OFFLINE";
 
-            RadarJammer.JTransmitter tx = internalJammer.transmitters[idx];
+            RadarJammer.JTransmitter tx = jammer.transmitters[idx];
             if (tx == null) return "TX" + (idx + 1) + ": OFFLINE";
 
             string state = tx.isTransmitting ? "XMIT" : "RDY ";
             string tgt = tx.aradTarget != null
                 ? (string.IsNullOrEmpty(tx.aradTargetSymbol) ? tx.aradTarget.actorName : tx.aradTargetSymbol)
                 : (tx.tsdTarget != null && tx.tsdTarget.actor != null ? tx.tsdTarget.actor.actorName : "---");
-            return "TX" + (idx + 1) + " [" + state + "] " + tx.mode + " " + tx.emBand.ToString().ToUpperInvariant() + " -> " + tgt;
+            if (tx.targetMode == RadarJammer.JTransmitter.TargetModes.GPS || tx.targetMode == RadarJammer.JTransmitter.TargetModes.TGP)
+                tgt = tx.targetMode.ToString();
+            if (string.IsNullOrEmpty(tgt)) tgt = "---";
+            if (tgt.Length > 8) tgt = tgt.Substring(0, 8);
+            string band = jammer.CanJamBand(tx.emBand) ? tx.emBand.ToString().ToUpperInvariant() : "-";
+            return "TX" + (idx + 1) + " [" + state + "] " + tx.mode + " " + band + " > " + tgt;
         }
 
         internal void Shutdown()
@@ -1124,7 +1080,10 @@ namespace F16RealismMod
             enabled = false;
             StopAllCoroutines();
 
-            StopAllJamming();
+            StopManagedJamming();
+            string symbol = null;
+            bool externalActive = podControl.NativeProgram && ActiveTransmitters(pod, ref symbol) > 0;
+            ReleasePod();
 
             if (ewCon != null)
             {
@@ -1156,7 +1115,7 @@ namespace F16RealismMod
             registeredEwPage?.Restore();
             registeredEwPage = null;
 
-            if (lampDrivenByViper && !HasExternalJammerTransmitting())
+            if (lampDrivenByViper && !externalActive)
             {
                 if (ecmXmitLight != null) ecmXmitLight.TurnOff();
                 else if (ecmXmitRenderer != null) ecmXmitRenderer.SetPropertyBlock(null);
@@ -1166,7 +1125,6 @@ namespace F16RealismMod
             if (hudEwRoot != null) Destroy(hudEwRoot);
             hudEwRoot = null;
             hudEwText = null;
-            lastHudEwText = null;
 
             if (jammerGo != null) Destroy(jammerGo);
             jammerGo = null;

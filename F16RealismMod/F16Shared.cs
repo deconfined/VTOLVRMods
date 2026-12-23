@@ -245,12 +245,8 @@ namespace F16RealismMod
 
         internal MFDPage Page => page;
 
-        internal F16RegisteredMfdPage(
-            MFDManager manager,
-            MFDPage page,
-            MFD.MFDButtons homeSlot,
-            string homeLabel,
-            string homeTooltip)
+        // A subpage needs registration and a stable page index, but no HOME shortcut.
+        internal F16RegisteredMfdPage(MFDManager manager, MFDPage page)
         {
             this.manager = manager;
             this.page = page;
@@ -277,7 +273,17 @@ namespace F16RealismMod
             {
                 dic[pageName] = page;
             }
+        }
 
+        internal F16RegisteredMfdPage(
+            MFDManager manager,
+            MFDPage page,
+            MFD.MFDButtons homeSlot,
+            string homeLabel,
+            string homeTooltip,
+            string replaceHomeLabel = null) : this(manager, page)
+        {
+            if (restored) return;
             if (manager.mfds != null)
             {
                 for (int i = 0; i < manager.mfds.Count; i++)
@@ -285,7 +291,10 @@ namespace F16RealismMod
                     MFD mfd = manager.mfds[i];
                     MFDPage home = GetHomePage(mfd);
                     if (mfd == null || home == null) continue;
-                    if (F16PageButton.IsOccupied(home, homeSlot)) continue;
+                    if (F16PageButton.IsOccupied(home, homeSlot) &&
+                        (replaceHomeLabel == null || !Array.Exists(home.buttons, b => b != null &&
+                            b.button == homeSlot && string.Equals(b.label, replaceHomeLabel, StringComparison.OrdinalIgnoreCase))))
+                        continue;
 
                     MFD capturedMfd = mfd;
                     string capturedPageName = pageName;

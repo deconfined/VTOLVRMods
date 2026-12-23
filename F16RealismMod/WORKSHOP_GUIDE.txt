@@ -7,6 +7,7 @@ This guide walks through every avionics display, sensor, weapon mode, and cockpi
 [list]
 [*][b]MFDHome -> T2 (TSD):[/b] Fused Block 70 HSD/TSD (common tactical picture)
 [*][b]MFDHome -> T3 (EW):[/b] AN/ALQ-254(V)1 Viper Shield Internal EW Suite
+[*][b]EW -> L5 (POD):[/b] Control the ALQ-184 when fitted on HP 6. L5 returns to EW.
 [*][b]Tall_MFD Lower Bezel (ADI):[/b] Toggle lower 6x2" CPD strip between Live Mini-SMS and stock ADI/HSI
 [*][b]RADAR -> L1 (AIR / GND):[/b] Toggle AN/APG-83 Air-to-Air vs. GPU Ground SAR (with A/A interleave)
 [*][b]RADAR -> T3 (LPI+):[/b] Toggle Low Probability of Intercept radar mode
@@ -78,11 +79,22 @@ Built directly into the Block 70/72 airframe — [b]no external jamming pod requ
 [*][b]How to Know It's Jamming:[/b]
   [list]
   [*]Physical left-dash [b]ECM XMIT[/b] green lamp lights up.
-  [*]Collimated HUD shows [b]EW XMIT <SYM>[/b] (e.g. [b]EW XMIT 4S[/b], or [b]EW XMIT 4S+[/b] when both TX1 & TX2 are transmitting) right below your ammo readout.
-  [*]TSD top header changes from [b]EW:RDY[/b] to [b]EW:XMIT[/b].
+  [*]Without a pod the HUD shows [b]EW XMIT[/b] and the TSD shows [b]EW:XMIT[/b]. With the pod fitted, [b]INT[/b], [b]POD[/b] or [b]BOTH[/b] identifies the transmitting system. A + after the HUD target symbol means multiple channels are active.
+  [*]The green dash lamp covers both systems. [b]EW:RDY[/b] on the TSD means neither is transmitting.
   [*]Open [b]MFDHome -> T3 (EW)[/b] to see live TX1/TX2 target assignments and ranked DRWR threats.
   [/list]
-[*][b]EW Page Controls:[/b] [b]L1[/b] cycles mode (DRFM / A-SAM / A-AIR / MAN / STBY) | [b]L2[/b] Master XMIT* consent | [b]L3 / L4[/b] preferred TX1/TX2 waveform (DRFM vs NOISE) | [b]R1[/b] Jam TSD track | [b]R2[/b] Stop all jamming.
+[*][b]EW Page Controls:[/b] [b]L1[/b] cycles mode (DRFM / A-SAM / A-AIR / MAN / STBY) | [b]L2[/b] Viper Shield and AUTO pod consent | [b]L3 / L4[/b] preferred TX1/TX2 waveform | [b]R1[/b] Jam TSD track | [b]R2[/b] Stop both systems and inhibit transmission.
+[/list]
+
+[b]Optional ALQ-184 (HP 6) — EW -> L5 POD[/b]
+The pod has its own power and transmit consent. Coordination with Viper Shield is a simulated feature of this mod.
+[list]
+[*][b]L1 — MAN / AUTO / OFF:[/b] MAN starts under the original cockpit controls. AUTO lets Viper Shield assign additional contacts to the pod. OFF powers the pod down. L5 BACK returns to EW.
+[*][b]L2 — PWR:[/b] Operates the cockpit jammer switch. Allow about seven seconds for startup. The original pod arms at the end of warm-up. L3 XMIT toggles pod consent; XMIT* is armed, not necessarily transmitting.
+[*][b]For coordinated operation:[/b] Select AUTO, power the pod and check XMIT* on both pages. Use DRFM, A-SAM or A-AIR on EW. The pod stays idle if the internal channels cover all threats or the remaining contacts are outside its field of view or mid/high bands.
+[*][b]L4 — PGM:[/b] Returns control to the original panel. Press again to cycle 1 SAM, 2 AIR and 3 RGPO. Moving the physical program switch also takes back control.
+[*][b]Direct control in MAN:[/b] R1 selects TX1 or TX2. B1 ARAD, B2 TSD, B3 TGP or B4 GPS assigns a target. Taking direct control stops the panel program on both channels. R2 changes waveform, R3 changes band, R4 starts or stops the selected channel, and R5 clears its target. Use NOISE for TGP and GPS.
+[*][b]B5 — STOP:[/b] Inhibit the pod only. Use L3 to rearm after startup. To silence both systems use R2 STOP on the main EW page.
 [/list]
 
 [hr][/hr]

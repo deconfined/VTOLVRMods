@@ -1602,7 +1602,7 @@ namespace F16RealismMod
                 string rangeStr = measurements != null
                     ? measurements.FormattedDistance(rangeM)
                     : Mathf.RoundToInt(rangeM / 1000f) + "km";
-                string ewTag = viperShield != null && viperShield.IsTransmitting ? " EW:XMIT" : " EW:RDY";
+                string ewTag = " EW:" + (viperShield != null ? viperShield.TransmissionTag : "RDY");
                 string lpiTag = apg83 != null && apg83.LpiEnabled ? " LPI+" : string.Empty;
                 string irstTag = (irst != null && irst.PodEquipped)
                     ? (irst.IrstEnabled ? " IR+" : " IR-")

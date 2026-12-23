@@ -266,11 +266,98 @@ $sSamInAirMode = [single]$score.Invoke($null, @($modeAir, $true, $false, $true, 
 Assert-True ($sAirInAirMode -gt $sSamInAirMode) 'AutoAir prioritizes Air over SAM'
 Assert-True ([single]$score.Invoke($null, @($modeStby, $true, $true, $false, [single]1.0, [single]5000)) -lt 0) 'Standby scores negative'
 $fmtHudEw = $ew.GetMethod('FormatHudIndicator', $staticFlags)
-Assert-True ($null -eq $fmtHudEw.Invoke($null, @($false, '4S', 0))) 'HUD EW hidden when not transmitting'
-Assert-True ($fmtHudEw.Invoke($null, @($true, '4S', 1)) -eq 'EW XMIT 4S') 'HUD EW shows primary jammed emitter'
-Assert-True ($fmtHudEw.Invoke($null, @($true, 'sa-11', 2)) -eq 'EW XMIT SA-11+') 'HUD EW appends + when both TX active'
-Assert-True ($fmtHudEw.Invoke($null, @($true, '', 1)) -eq 'EW XMIT') 'HUD EW falls back cleanly without symbol'
-Write-Output 'F16 Viper Shield EW logic passed.'
+$txSource = $ew.GetMethod('TransmissionTag', $staticFlags)
+foreach ($case in @(
+    @($false, $false, $false, 'RDY', 0, $null),
+    @($true,  $false, $false, 'RDY', 0, $null),
+    @($false, $true,  $false, 'XMIT', 1, 'EW XMIT SA-11'),
+    @($true,  $true,  $false, 'INT', 2, 'EW INT SA-11+'),
+    @($true,  $false, $true,  'POD', 1, 'EW POD SA-11'),
+    @($true,  $true,  $true,  'BOTH', 3, 'EW BOTH SA-11+')
+)) {
+    $source = $txSource.Invoke($null, $case[0..2])
+    Assert-True ($source -ceq $case[3]) "TSD and EW source should be $($case[3])"
+    Assert-True ($fmtHudEw.Invoke($null, @($source, 'sa-11', $case[4])) -ceq $case[5]) "HUD transmission indication for $source"
+}
+Assert-True ($fmtHudEw.Invoke($null, @('XMIT', '', 1)) -eq 'EW XMIT') 'HUD EW falls back cleanly without symbol'
+Assert-True ($fmtHudEw.Invoke($null, @('POD', '', 1)) -eq 'EW POD') 'A GPS point without a radar symbol still shows pod transmission'
+
+$podType = $mod.GetType('F16RealismMod.ViperPodControl', $true)
+$podControl = [Activator]::CreateInstance($podType)
+$native = $podType.GetProperty('NativeProgram', $instFlags)
+$keys = $podType.GetMethod('ManualControls', $instFlags)
+$direct = $podType.GetProperty('Direct', $instFlags)
+$podLabel = $podType.GetProperty('Label', $instFlags)
+$cyclePod = $podType.GetMethod('Cycle', $instFlags)
+$podPower = $podType.GetMethod('PowerChanged', $instFlags)
+$panel = $podType.GetMethod('SelectProgram', $instFlags)
+$takePod = $podType.GetMethod('TakeManualControl', $instFlags)
+$coordinate = $podType.GetMethod('CanCoordinate', $instFlags)
+$program = $podType.GetMethod('ProgramLabel', $staticFlags)
+$drfm = [Enum]::Parse($ewModeType, 'AutoDrfm')
+$manualEw = [Enum]::Parse($ewModeType, 'Manual')
+Assert-True ($native.GetValue($podControl) -and !$coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'Fitting the pod must not transfer control to Viper Shield'
+Assert-True (!$keys.Invoke($podControl,@($false,$true)) -and !$keys.Invoke($podControl,@($true,$false)) -and
+    $keys.Invoke($podControl,@($true,$true))) 'Direct controls are available only after pod startup'
+Assert-True ($program.Invoke($null,@(2)) -eq '1 SAM' -and $program.Invoke($null,@(1)) -eq '2 AIR' -and $program.Invoke($null,@(0)) -eq '3 RGPO') 'Cockpit lever and MFD program labels disagree'
+Assert-True ($takePod.Invoke($podControl,$null) -and !$native.GetValue($podControl)) 'An explicit manual assignment must suppress the native program'
+[void]$podPower.Invoke($podControl,@($false))
+Assert-True ($native.GetValue($podControl) -and !$direct.GetValue($podControl)) 'Power cycling must not restart a directed transmission'
+[void]$cyclePod.Invoke($podControl,$null)
+Assert-True (!$native.GetValue($podControl) -and !$takePod.Invoke($podControl,$null)) 'AUTO must exclude native and direct controllers'
+Assert-True (!$keys.Invoke($podControl,@($true,$true))) 'AUTO must not expose manual transmitter controls'
+foreach ($autoMode in $drfm, $modeSam, $modeAir) {
+    Assert-True ($coordinate.Invoke($podControl,@($autoMode,$true,$true,$true))) "Pod AUTO is available with $autoMode"
+    foreach ($inhibit in @(@($false,$true,$true), @($true,$false,$true), @($true,$true,$false))) {
+        Assert-True (!$coordinate.Invoke($podControl,(@($autoMode) + $inhibit))) "AUTO must honor master, pod power and consent in $autoMode"
+    }
+}
+foreach ($passiveMode in $manualEw, $modeStby) {
+    Assert-True (!$coordinate.Invoke($podControl,@($passiveMode,$true,$true,$true))) "No pod automation in $passiveMode"
+}
+[void]$panel.Invoke($podControl,$null)
+Assert-True ($native.GetValue($podControl) -and $podLabel.GetValue($podControl) -eq 'MAN') 'Physical program selection overrides AUTO'
+[void]$cyclePod.Invoke($podControl,$null)
+[void]$cyclePod.Invoke($podControl,$null)
+[void]$podPower.Invoke($podControl,@($false))
+Assert-True (!$keys.Invoke($podControl,@($true,$true))) 'OFF must not expose manual transmitter controls'
+Assert-True ($podLabel.GetValue($podControl) -eq 'OFF' -and !$takePod.Invoke($podControl,$null) -and
+    !$native.GetValue($podControl) -and !$coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'OFF inhibits all three paths'
+[void]$cyclePod.Invoke($podControl,$null)
+Assert-True ($native.GetValue($podControl)) 'OFF cycles back to the independent panel'
+[void]$cyclePod.Invoke($podControl,$null)
+[void]$panel.Invoke($podControl,$null)
+Assert-True (!$coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'Replaced equipment must not inherit automatic control'
+
+# Ranked contacts are shared by the internal and external transmitters.
+$threatType = $mod.GetType('F16RealismMod.ViperThreat', $true)
+$ranked = [Activator]::CreateInstance([Collections.Generic.List[object]].GetGenericTypeDefinition().MakeGenericType($threatType))
+$claim = $ew.GetMethod('ClaimThreat', $staticFlags)
+function Add-EwThreat([single]$points, [bool]$eligible, [bool]$locked) {
+    $entry = [Activator]::CreateInstance($threatType)
+    $threatType.GetField('Score', $instFlags).SetValue($entry, $points)
+    $threatType.GetField('PodEligible', $instFlags).SetValue($entry, $eligible)
+    $threatType.GetField('IsLocked', $instFlags).SetValue($entry, $locked)
+    $ranked.Add($entry)
+}
+function Claim-EwThreat([bool]$external, [int]$current, [single]$elapsed) {
+    $claim.Invoke($null,@($ranked,$external,$current,$elapsed))
+}
+Add-EwThreat 190 $true $true
+Add-EwThreat 180 $false $true
+Add-EwThreat 150 $false $false
+Add-EwThreat 140 $true $false
+Add-EwThreat 135 $true $false
+Assert-True ((Claim-EwThreat $false -1 0) -eq 0 -and (Claim-EwThreat $false -1 0) -eq 1) 'Onboard channels get first choice'
+Assert-True ((Claim-EwThreat $true 0 0.1) -eq -1) 'A sticky pod channel cannot retain an emitter now covered internally'
+Assert-True ((Claim-EwThreat $true 2 0.1) -eq -1) 'The pod cannot retain an out-of-band or out-of-view contact'
+Assert-True ((Claim-EwThreat $true 4 1) -eq 4 -and (Claim-EwThreat $true -1 0) -eq 3) 'The pod preserves a valid assignment and fills only an unclaimed eligible contact'
+Assert-True ((Claim-EwThreat $true -1 0) -eq -1) 'Exhausted pod coverage must not duplicate another transmitter'
+$ranked.Clear()
+Add-EwThreat 165 $true $true
+Add-EwThreat 140 $true $false
+Assert-True ((Claim-EwThreat $true 1 0.1) -eq -1 -and (Claim-EwThreat $true -1 0) -eq 0) 'A lock can displace a held pod assignment'
+Write-Output 'F16 Viper Shield, ALQ-184 control, assignment and transmission indications passed.'
 
 # =========================================================================
 # 5. Block 70 Fused HSD/TSD projection & filtering
