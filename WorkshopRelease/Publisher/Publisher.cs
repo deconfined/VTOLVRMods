@@ -17,6 +17,7 @@ internal sealed class Publisher : IDisposable
     private PublishingJournal Journal => new(journalRoot, Steam.UserId);
     public string Root { get; }
     public IReadOnlyList<string> ReleaseNames => releases.ReleaseNames;
+    public LocalBackups Backups => new(Path.Combine(journalRoot, "Backups"), mods);
 
     internal Publisher(string root, string? mods = null, string? journalRoot = null)
     {
@@ -34,7 +35,13 @@ internal sealed class Publisher : IDisposable
         LocalSync.RequireGameClosed();
         var catalog = Inventory.Scan(Root, mods, ReleaseNames, "Local", null);
         var assets = catalog.Packages.Any(p => p.LocalMismatch) ? await releases.ReleaseAssetsAsync() : "";
-        return LocalSync.Review(Root, mods, catalog.Packages, assets);
+        return LocalSync.Review(Root, Backups, catalog.Packages, assets);
+    }
+
+    public LocalSync ReviewRestore(string id)
+    {
+        LocalSync.RequireGameClosed();
+        return LocalSync.ReviewRestore(Root, Backups, id, ReleaseNames);
     }
 
     public async Task<string> NotesAsync(Package package)

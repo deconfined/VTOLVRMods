@@ -1,35 +1,51 @@
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.Text.Json;
 
 namespace WorkshopPublisher;
 
-// An immutable review of existing local DLLs, independent of the Steam upload queue.
+// Review and restore use the same guarded DLL-only transaction, never the Steam queue.
 internal sealed class LocalSync
 {
     private sealed record Asset(string name, string? digest);
     private sealed record Release(string tag_name, bool? draft, bool? prerelease, Asset[] assets);
-    internal sealed record Change(string Name, Version Installed, Version Staged, string Before, string After)
+    internal sealed record Change(string Name, Version Installed, Version Target, string Before, string After,
+        ManagedComparison Code, SourceEvidence Git, bool InstalledRelease, bool Restoring)
     {
-        public bool Downgrade => Installed > Staged;
-        public string Summary => Installed == Staged ? $"{Name}   ·   {Inventory.VersionLabel(Staged)}   ·   different build" :
-            $"{Name}   ·   {Inventory.VersionLabel(Installed)} → {Inventory.VersionLabel(Staged)}{(Downgrade ? "   ·   DOWNGRADE" : "")}";
+        public bool Downgrade => Installed > Target;
+        public bool Unreleased => Git.Unreleased || Code.InstalledDirty;
+        private bool VerifiedUpgrade => !Restoring && Installed < Target && InstalledRelease;
+        public bool Preselected => !Restoring && !Unreleased && Git.Known && Code.Equivalent.HasValue &&
+            (VerifiedUpgrade || (Installed == Target && Code.Equivalent.Value));
+        public string Decision => Downgrade ? "Downgrade" : Unreleased ? "Unreleased changes" :
+            Restoring ? "Restore from backup" : !Git.Known || Code.Equivalent == null ? "Unknown · review required" :
+            VerifiedUpgrade ? "Verified upgrade" : Code.Equivalent == false ? "Functional differences" :
+            Installed == Target ? "Equivalent build" : "Unverified upgrade · review required";
+        public string Summary => $"{Name}   ·   {Inventory.VersionLabel(Installed)} → {Inventory.VersionLabel(Target)}   ·   {Decision}";
+        public string Details => $"{Code.Summary}\n{Code.Details}\n\n{Git.Summary}\n{Git.Details}\n\n" +
+            $"Installed SHA-256: {Before}\n{(Restoring ? "Backup" : "GitHub release")} SHA-256: {After}";
     }
 
+    private readonly string repository;
     private readonly string root;
-    public string Mods { get; }
-    public IReadOnlyList<Change> Changes { get; }
-    public IReadOnlyList<string> Skipped { get; }
-    public int Matching { get; }
+    private readonly LocalBackups backups;
+    private readonly LocalBackups.Snapshot? snapshot;
+    private readonly List<Change> changes = [];
+    private readonly List<string> skipped = [];
+    public string Mods => backups.Mods;
+    public bool Restoring => snapshot != null;
+    public IReadOnlyList<Change> Changes => changes;
+    public IReadOnlyList<string> Skipped => skipped;
+    public int Matching { get; private set; }
 
-    private LocalSync(string root, string mods, List<Change> changes, List<string> skipped, int matching)
+    private LocalSync(string root, LocalBackups backups, LocalBackups.Snapshot? snapshot = null)
     {
+        CheckFolder(root);
+        CheckFolder(backups.Mods);
         this.root = root;
-        Mods = mods;
-        Changes = changes.AsReadOnly();
-        Skipped = skipped.AsReadOnly();
-        Matching = matching;
+        repository = Directory.GetParent(root)!.FullName;
+        this.backups = backups;
+        this.snapshot = snapshot;
     }
 
     internal static void RequireGameClosed()
@@ -38,7 +54,7 @@ internal sealed class LocalSync
         {
             var running = Process.GetProcessesByName(name);
             foreach (var process in running) process.Dispose();
-            if (running.Length > 0) throw new InvalidOperationException("Close VTOL VR before syncing the local installation.");
+            if (running.Length > 0) throw new InvalidOperationException("Close VTOL VR before syncing or restoring local DLLs.");
         }
     }
 
@@ -49,13 +65,27 @@ internal sealed class LocalSync
             throw new InvalidDataException($"Expected an existing, unlinked directory: {folder}");
     }
 
-    private static string Dll(string folder, string name) => ReleaseSource.SourcePath(
+    internal static string Dll(string folder, string name) => ReleaseSource.SourcePath(
         ReleaseSource.SourcePath(folder, Inventory.RequireName(name)), name + ".dll");
 
-    internal static LocalSync Review(string root, string mods, IReadOnlyList<Package> packages, string releases)
+    private string Input(string name) => snapshot == null ? Dll(root, name) :
+        ReleaseSource.SourcePath(backups.Folder(snapshot.Id), Inventory.RequireName(name) + ".dll");
+
+    private static string Tag(string name, Version version) => $"{name}/{Inventory.VersionLabel(version)}";
+
+    private SourceEvidence InspectGit(string name, Version target, ManagedComparison code, bool installedRelease) =>
+        SourceEvidence.Inspect(repository, name, Tag(name, target), installedRelease ? null : code.InstalledCommit);
+
+    private void Compare(string name, Version installed, Version target, string before, string after, bool installedRelease)
     {
-        CheckFolder(root);
-        CheckFolder(mods);
+        var code = ManagedComparison.Compare(Dll(Mods, name), Input(name));
+        var git = InspectGit(name, target, code, installedRelease);
+        changes.Add(new Change(name, installed, target, before, after, code, git, installedRelease, Restoring));
+    }
+
+    internal static LocalSync Review(string root, LocalBackups backups, IReadOnlyList<Package> packages, string releases)
+    {
+        var review = new LocalSync(root, backups);
         var hashes = new Dictionary<(string Tag, string File), string?>();
         foreach (var line in releases.AsSpan().EnumerateLines())
         {
@@ -67,30 +97,45 @@ internal sealed class LocalSync
                     !hashes.TryAdd((release.tag_name, asset.name), asset.digest))
                     throw new InvalidDataException($"Ambiguous GitHub asset for {release.tag_name}: {asset.name}");
         }
+        bool Published(string name, Version version, string hash) => version.Revision == 0 &&
+            hashes.TryGetValue((Tag(name, version), name + ".dll"), out var digest) &&
+            string.Equals(digest, "sha256:" + hash, StringComparison.OrdinalIgnoreCase);
 
-        var changes = new List<Change>();
-        var skipped = new List<string>();
-        int matching = 0;
         foreach (var p in packages)
         {
-            if (p.BlockReason != null) { skipped.Add($"{p.Name}: {p.BlockReason}"); continue; }
-            if (p.Installed == null) { skipped.Add($"{p.Name}: not installed locally."); continue; }
-            if (p.Version == null || p.InstalledHash == null) { skipped.Add($"{p.Name}: not staged."); continue; }
-            if (!p.LocalMismatch) { matching++; continue; }
-            var tag = $"{p.Name}/{Inventory.VersionLabel(p.Version)}";
-            if (p.Version.Revision != 0 || !hashes.TryGetValue((tag, p.Name + ".dll"), out var digest) ||
-                !string.Equals(digest, "sha256:" + p.Sha256, StringComparison.OrdinalIgnoreCase))
+            if (p.BlockReason != null) { review.skipped.Add($"{p.Name}: {p.BlockReason}"); continue; }
+            if (p.Installed == null) { review.skipped.Add($"{p.Name}: not installed locally."); continue; }
+            if (p.Version == null || p.InstalledHash == null) { review.skipped.Add($"{p.Name}: not staged."); continue; }
+            if (!p.LocalMismatch) { review.Matching++; continue; }
+            if (!Published(p.Name, p.Version, p.Sha256))
             {
-                skipped.Add($"{tag}: staged DLL not verified. Stage from GitHub first.");
+                review.skipped.Add($"{Tag(p.Name, p.Version)}: staged DLL not verified. Stage from GitHub first.");
                 continue;
             }
-            _ = Dll(mods, p.Name); // Reject linked destinations before offering a replacement.
-            changes.Add(new Change(p.Name, p.Installed, p.Version, p.InstalledHash, p.Sha256));
+            review.Compare(p.Name, p.Installed, p.Version, p.InstalledHash, p.Sha256, Published(p.Name, p.Installed, p.InstalledHash));
         }
-        return new LocalSync(root, mods, changes, skipped, matching);
+        return review;
     }
 
-    public void Apply(IReadOnlyCollection<string> selected, bool allowOlder)
+    internal static LocalSync ReviewRestore(string root, LocalBackups backups, string id, IReadOnlyList<string> catalog)
+    {
+        var snapshot = backups.ForRestore(id);
+        var review = new LocalSync(root, backups, snapshot);
+        foreach (var file in snapshot.Data.Files)
+        {
+            if (!catalog.Contains(file.Name)) { review.skipped.Add($"{file.Name}: not in the release catalog."); continue; }
+            var local = Dll(review.Mods, file.Name);
+            if (!File.Exists(local)) { review.skipped.Add($"{file.Name}: not installed locally."); continue; }
+            if (LocalBackups.Inspect(review.Input(file.Name), file.Name) != file)
+                throw new InvalidDataException($"{file.Name}: backup DLL does not match the saved manifest.");
+            var installed = LocalBackups.Inspect(local, file.Name);
+            if (installed == file) { review.Matching++; continue; }
+            review.Compare(file.Name, installed.Version, file.Version, installed.Sha256, file.Sha256, false);
+        }
+        return review;
+    }
+
+    public LocalBackups.Snapshot Apply(IReadOnlyCollection<string> selected, bool approved)
     {
         RequireGameClosed();
         CheckFolder(root);
@@ -98,8 +143,11 @@ internal sealed class LocalSync
         var batch = Changes.Where(c => selected.Contains(c.Name)).ToArray();
         if (batch.Length == 0 || batch.Length != selected.Count)
             throw new InvalidOperationException("Select verified local replacements from this review only.");
-        if (!allowOlder && batch.Any(c => c.Downgrade))
+        if (!approved && batch.Any(c => c.Downgrade))
             throw new InvalidOperationException("Replacing newer local builds requires explicit downgrade approval.");
+        if (!approved && batch.Any(c => !c.Preselected))
+            throw new InvalidOperationException("Review and explicitly approve these local replacements before continuing.");
+        if (snapshot != null) backups.ForRestore(snapshot.Id);
 
         using var gate = new FileStream(Path.Combine(Mods, ".publisher-sync.lock"), FileMode.CreateNew,
             FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
@@ -110,17 +158,21 @@ internal sealed class LocalSync
         bool retain = false;
         try
         {
-            // Snapshot all inputs on the installation volume before the first replacement.
+            // Snapshot the approved inputs, then durably save every original before any replacement.
             foreach (var c in batch)
             {
-                File.Copy(Dll(root, c.Name), Next(c));
-                if (Inventory.Hash(Next(c)) != c.After || AssemblyName.GetAssemblyName(Next(c)).Version != c.Staged)
-                    throw new InvalidOperationException($"{c.Name}: staged DLL changed since review. Review again.");
+                File.Copy(Input(c.Name), Next(c));
+                if (LocalBackups.Inspect(Next(c), c.Name) != new LocalBackups.Entry(c.Name, c.Target, c.After))
+                    throw new InvalidOperationException($"{c.Name}: {(Restoring ? "backup" : "staged")} DLL changed since review. Review again.");
+                if (InspectGit(c.Name, c.Target, c.Code, c.InstalledRelease) != c.Git)
+                    throw new InvalidOperationException($"{c.Name}: Git state changed since review. Review again.");
             }
+            var saved = backups.Capture(batch.Select(c => new LocalBackups.Entry(c.Name, c.Installed, c.Before)).ToArray(),
+                Restoring ? "Before restore" : "Before sync");
             foreach (var c in batch)
             {
                 string target = Dll(Mods, c.Name);
-                if (Inventory.Hash(target) != c.Before || AssemblyName.GetAssemblyName(target).Version != c.Installed)
+                if (Inventory.Hash(target) != c.Before)
                     throw new InvalidOperationException($"{c.Name}: installed DLL changed since review. Review again.");
                 RequireGameClosed();
                 try { File.Replace(Next(c), target, Backup(c)); }
@@ -134,6 +186,7 @@ internal sealed class LocalSync
                 if (Inventory.Hash(Backup(c)) != c.Before || Inventory.Hash(target) != c.After)
                     throw new IOException($"{c.Name}: local DLL verification failed.");
             }
+            return saved;
         }
         catch (Exception error)
         {

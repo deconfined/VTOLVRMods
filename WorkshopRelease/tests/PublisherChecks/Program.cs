@@ -41,6 +41,10 @@ Console.WriteLine("Passed: flat Steam notes; links, version lines and cockpit la
 var sandbox = Directory.CreateTempSubdirectory("WorkshopPublisherChecks-");
 try
 {
+    ManagedComparisonChecks.Run(sandbox.FullName);
+    SourceEvidenceChecks.Run(sandbox.FullName);
+    Console.WriteLine("Passed: managed IL, field data, resources, build stamps, Git history and working tree changes");
+
     const string name = "PublisherChecks";
     var root = Directory.CreateDirectory(Path.Combine(sandbox.FullName, "WorkshopRelease")).FullName;
     var source = Directory.CreateDirectory(Path.Combine(sandbox.FullName, name)).FullName;
@@ -328,7 +332,8 @@ try
         JsonSerializer.Serialize(new { tag_name = tag ?? $"{p.Name}/{Inventory.VersionLabel(p.Version!)}", draft, prerelease,
             assets = new[] { new { name = otherFile ?? p.Name + ".dll", digest = "sha256:" + p.Sha256.ToLowerInvariant() } } });
     var releaseInfo = string.Join("\n", beforeSync.Where(p => p.Version != null).Select(p => Asset(p)));
-    var review = LocalSync.Review(root, game, beforeSync, releaseInfo);
+    var backups = publisher.Backups;
+    var review = LocalSync.Review(root, backups, beforeSync, releaseInfo);
     Expect(review.Changes.Select(c => c.Name).SequenceEqual([name, "Upgrade", "Newer"]) && review.Matching == 1 &&
         review.Changes.Single(c => c.Downgrade).Name == "Newer" && new ProjectRow(beforeSync[0], true, () => {}, null).Mismatch,
         "Review must find equal-version hash differences, upgrades and downgrades without adding absent or unstaged mods");
@@ -336,11 +341,31 @@ try
         Asset(beforeSync[0], draft: true), Asset(beforeSync[0], prerelease: true), Asset(beforeSync[0], otherFile: "Other.dll"),
         Asset(beforeSync[0] with { Sha256 = new string('0', 64) }) })
     {
-        var unavailable = LocalSync.Review(root, game, beforeSync, evidence);
+        var unavailable = LocalSync.Review(root, backups, beforeSync, evidence);
         Expect(unavailable.Changes.Count == 0 && unavailable.Skipped.Any(s => s.Contains("not verified")),
             "Unverified, unpublished or wrong-version DLL offered for sync");
         Reject(() => unavailable.Apply([name], true), "verified local");
     }
+
+    // A higher version alone is not evidence that an installed development DLL is safe to replace.
+    var sameVersion = review.Changes.Single(c => c.Name == name);
+    var reviewedSource = new SourceEvidence(true, false, "Clean", "");
+    var comparable = sameVersion with { Git = reviewedSource, Code = sameVersion.Code with { Equivalent = true, InstalledDirty = false } };
+    var upgrade = review.Changes.Single(c => c.Name == "Upgrade") with { Git = reviewedSource,
+        Code = comparable.Code with { Equivalent = false } };
+    Expect(comparable.Preselected && !upgrade.Preselected && (upgrade with { InstalledRelease = true }).Preselected,
+        "A verified upgrade must be distinguished from an unverified older development DLL");
+    Expect(!(comparable with { Git = reviewedSource with { Unreleased = true } }).Preselected &&
+           !(comparable with { Git = reviewedSource with { Known = false } }).Preselected &&
+           !(comparable with { Code = comparable.Code with { Equivalent = false } }).Preselected &&
+           !(comparable with { Code = comparable.Code with { Equivalent = null } }).Preselected &&
+           !(comparable with { Code = comparable.Code with { InstalledDirty = true } }).Preselected &&
+           !(comparable with { Restoring = true }).Preselected &&
+           !(comparable with { Installed = new Version(99, 0, 0, 0) }).Preselected,
+        "Changed, unknown, unreleased, restore or downgrade candidates must require review");
+    Expect(review.Changes.All(c => !c.Preselected), "A checkout without Git history cannot imply safety");
+    Reject(() => review.Apply([name], false), "explicitly approve");
+    Expect(!Directory.Exists(backups.Root), "A preview or unapproved sync created backups");
 
     var oldLocal = Inventory.Hash(Installed(name));
     var newerLocal = Inventory.Hash(Installed("Newer"));
@@ -349,32 +374,70 @@ try
         "An unapproved downgrade changed local files");
     var cleanUpgrade = File.ReadAllBytes(Staged("Upgrade"));
     File.AppendAllText(Staged("Upgrade"), "changed after review");
-    Reject(() => review.Apply([name, "Upgrade"], false), "staged DLL changed");
+    Reject(() => review.Apply([name, "Upgrade"], true), "staged DLL changed");
     Expect(Inventory.Hash(Installed(name)) == oldLocal, "A changed staged file allowed a partial sync");
     File.WriteAllBytes(Staged("Upgrade"), cleanUpgrade);
 
     File.AppendAllText(Installed("Upgrade"), "new local edits after review");
     var editedUpgrade = Inventory.Hash(Installed("Upgrade"));
-    Reject(() => review.Apply([name, "Upgrade"], false), "installed DLL changed");
+    Reject(() => review.Apply([name, "Upgrade"], true), "installed DLL changed");
     Expect(Inventory.Hash(Installed(name)) == oldLocal && Inventory.Hash(Installed("Upgrade")) == editedUpgrade,
         "A stale local DLL was overwritten or an earlier replacement wasn't rolled back");
 
-    var retry = LocalSync.Review(root, game, LocalCatalog(), releaseInfo);
+    var unsafeStore = new LocalBackups(Path.Combine(game, "bad-backups"), game);
+    var unsavable = LocalSync.Review(root, unsafeStore, LocalCatalog(), releaseInfo);
+    Reject(() => unsavable.Apply([name], true), "outside the Mods folder");
+    Expect(Inventory.Hash(Installed(name)) == oldLocal, "Allowed a sync without safe backups");
+    var retry = LocalSync.Review(root, backups, LocalCatalog(), releaseInfo);
     using (File.Open(Installed("Upgrade"), FileMode.Open, FileAccess.Read, FileShare.Read))
-        Reject(() => retry.Apply([name, "Upgrade"], false), "Could not replace Upgrade.dll");
+        Reject(() => retry.Apply([name, "Upgrade"], true), "Could not replace Upgrade.dll");
     Expect(Inventory.Hash(Installed(name)) == oldLocal && Inventory.Hash(Installed("Upgrade")) == editedUpgrade,
         "A locked DLL left a partial installation");
-    retry.Apply([name, "Upgrade"], false);
+    var previous = retry.Apply([name, "Upgrade"], true);
+    var previousFolder = backups.Folder(previous.Id);
+    Expect(Inventory.Hash(Path.Combine(previousFolder, name + ".dll")) == oldLocal &&
+        Inventory.Hash(Path.Combine(previousFolder, "Upgrade.dll")) == editedUpgrade &&
+        previous.Data.Files.Length == 2 && previous.Data.Reason == "Before sync", "Backups do not contain the original verified DLLs");
     Expect(Inventory.Hash(Installed(name)) == local.Sha256 && Inventory.Hash(Installed("Upgrade")) == Inventory.Hash(Staged("Upgrade")) &&
         Inventory.Hash(Installed("Newer")) == newerLocal && !Directory.Exists(Path.Combine(game, "NotInstalled")) &&
         keep.All(path => File.ReadAllText(path) == "local:" + Path.GetFileName(path)), "Local sync changed the wrong files");
-    var downgrade = LocalSync.Review(root, game, LocalCatalog(), releaseInfo);
+    var downgrade = LocalSync.Review(root, backups, LocalCatalog(), releaseInfo);
     Expect(downgrade.Changes.Single().Name == "Newer", "Already synced DLLs were offered again");
     downgrade.Apply(["Newer"], true);
     Expect(Inventory.Hash(Installed("Newer")) == Inventory.Hash(Staged("Newer")) &&
-        LocalSync.Review(root, game, LocalCatalog(), releaseInfo).Changes.Count == 0 &&
+        LocalSync.Review(root, backups, LocalCatalog(), releaseInfo).Changes.Count == 0 &&
         !Directory.EnumerateFileSystemEntries(game, ".*").Any(), "Approved downgrade failed or left temporary files");
     Console.WriteLine("Passed: verified local sync, no-op, selection, settings, downgrade consent and rollback after stale review");
+
+    // A fresh process can recover a single DLL without any corresponding staged files.
+    var store = new LocalBackups(backups.Root, game);
+    var warnings = new List<string>();
+    Expect(store.History(warnings.Add).Any(s => s.Id == previous.Id) && warnings.Count == 0, "Missing snapshot in backup history");
+    var otherInstall = new LocalBackups(backups.Root, Path.Combine(sandbox.FullName, "OtherMods"));
+    Expect(otherInstall.History(warnings.Add).Count == 0, "Backups crossed installation boundaries");
+    Reject(() => otherInstall.ForRestore(previous.Id), "another installation");
+    Reject(() => store.ForRestore("../" + previous.Id), "identifier");
+    Directory.Move(package, parked);
+    var restore = LocalSync.ReviewRestore(root, store, previous.Id, syncNames);
+    Expect(restore.Restoring && restore.Changes.Count == 2 && restore.Changes.All(c => !c.Preselected),
+        "Restore must be manual and independent of staged releases");
+    Reject(() => restore.Apply([name], false), "explicitly approve");
+    var undo = restore.Apply([name], true);
+    Expect(Inventory.Hash(Installed(name)) == oldLocal && Inventory.Hash(Installed("Upgrade")) == Inventory.Hash(Staged("Upgrade")) &&
+        undo.Id != previous.Id && undo.Data.Reason == "Before restore" && undo.Data.Files.Single().Sha256 == local.Sha256,
+        "Partial restore changed unselected files or failed to preserve its own undo snapshot");
+    LocalSync.ReviewRestore(root, store, undo.Id, syncNames).Apply([name], true);
+    Directory.Move(parked, package);
+    Expect(Inventory.Hash(Installed(name)) == local.Sha256 && keep.All(path => File.ReadAllText(path) == "local:" + Path.GetFileName(path)),
+        "Restoring the undo snapshot did not recover the release or modified settings");
+    File.AppendAllText(Path.Combine(previousFolder, name + ".dll"), "tampered");
+    Reject(() => restore.Apply([name], true), "backup DLL changed");
+    Reject(() => LocalSync.ReviewRestore(root, store, previous.Id, syncNames), "backup DLL does not match");
+    File.AppendAllText(Path.Combine(previousFolder, "manifest.json"), " ");
+    Reject(() => store.ForRestore(previous.Id), "manifest");
+    Expect(store.History(warnings.Add).All(s => s.Id != previous.Id) && warnings.Count == 1 &&
+        Inventory.Hash(Installed(name)) == local.Sha256, "Tampered backup was trusted or damaged the current installation");
+    Console.WriteLine("Passed: approval policy, durable backups, isolated selective restore, undo restore and tampering checks");
 
     var journal = new PublishingJournal(sandbox.FullName, 44);
     using var gate = journal.Lock();

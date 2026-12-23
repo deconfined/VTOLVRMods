@@ -105,6 +105,8 @@
                         <Button x:Name="LocalStageButton" Content="Build &amp; stage locally…" Click="StageClick" Margin="0,3,9,3"/>
                         <Button x:Name="SyncLocalButton" Content="Sync local installation…" Click="SyncLocalClick" Margin="0,3,9,3"
                                 ToolTip="Review installed DLLs that differ from staged GitHub releases. No Steam uploads."/>
+                        <Button x:Name="RestoreButton" Content="Restore backup…" Click="RestoreClick" Margin="0,3,9,3"
+                                ToolTip="Restore selected DLLs from a verified local backup. No Steam upload or GitHub access."/>
                         <Button Content="Refresh" Click="RefreshClick" Margin="0,3"/>
                     </WrapPanel>
                 </DockPanel>
@@ -344,7 +346,7 @@
                         </CheckBox>
                     </DockPanel>
                     <Grid>
-                        <ScrollViewer x:Name="StageScroll" VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer x:Name="StageScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel x:Name="StageOptions"/>
                         </ScrollViewer>
                         <TextBox x:Name="DialogText" IsReadOnly="True" Padding="12" Background="#F6F9FB" AutomationProperties.Name="Details"/>

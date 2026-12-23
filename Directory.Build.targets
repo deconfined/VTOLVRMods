@@ -10,4 +10,72 @@
       <Private>false</Private>
     </Reference>
   </ItemGroup>
+
+  <!-- A separate generated file also works for mods with hand-written AssemblyInfo.cs. -->
+  <Target Name="VtolBuildOrigin" BeforeTargets="CoreCompile"
+          Condition="'$(VtolMod)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_VtolCommit>unknown</_VtolCommit>
+      <_VtolDirty>unknown</_VtolDirty>
+      <_VtolConfig>unknown</_VtolConfig>
+      <_VtolSdk>unknown</_VtolSdk>
+      <_VtolConfig Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(Configuration)', '\A[A-Za-z0-9_.+-]+\z'))">$(Configuration)</_VtolConfig>
+      <_VtolSdk Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(NETCoreSdkVersion)', '\A[0-9][A-Za-z0-9_.+-]*\z'))">$(NETCoreSdkVersion)</_VtolSdk>
+      <_VtolOrigin>local</_VtolOrigin>
+      <_VtolOrigin Condition="'$(CI)' == 'true' or '$(GITHUB_ACTIONS)' == 'true'">CI</_VtolOrigin>
+      <_VtolOrigin Condition="'$(GITHUB_ACTIONS)' == 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(GITHUB_RUN_ID).$(GITHUB_RUN_ATTEMPT)', '\A[0-9]+\.[0-9]+\z'))">GitHub Actions $(GITHUB_RUN_ID).$(GITHUB_RUN_ATTEMPT)</_VtolOrigin>
+
+      <!-- Match SourceEvidence.Inputs, including generated assets' sources, not other mods or Publisher. -->
+      <_VtolInputs>":(icase,glob)$(MSBuildProjectName)/**" ":(icase,glob)Directory.Build.*" Directory.Packages.props Build.ps1 global.json ":(icase)NuGet.Config" .editorconfig .github/workflows/build.yml build/ Shared/</_VtolInputs>
+      <_VtolInputs>$(_VtolInputs) ":(exclude,icase,glob)$(MSBuildProjectName)/.github/**" ":(exclude,icase,glob)**/.gitignore" ":(exclude,icase)$(MSBuildProjectName)/workshop.json"</_VtolInputs>
+      <_VtolInputs>$(_VtolInputs) ":(exclude,icase)$(MSBuildProjectName)/thumbnail.png" ":(exclude,icase)$(MSBuildProjectName)/thumbnail.jpg" ":(exclude,icase)$(MSBuildProjectName)/thumbnail.jpeg"</_VtolInputs>
+      <_VtolInputs>$(_VtolInputs) ":(exclude,icase,glob)**/ChangeNotes/**" ":(exclude,icase,glob)**/WORKSHOP_GUIDE.txt" ":(exclude,icase,glob)**/*.md" ":(exclude,icase,glob)**/docs/**" ":(exclude,icase,glob)**/tests/**/*.ps1"</_VtolInputs>
+      <_VtolInputs>$(_VtolInputs) ":(exclude,icase,glob)**/bin/**" ":(exclude,icase,glob)**/obj/**" ":(exclude,icase,glob)**/artifacts/**" ":(exclude,icase,glob)**/*.dll" ":(exclude,icase,glob)**/*.pdb" ":(exclude,icase,glob)**/*.exe"</_VtolInputs>
+      <_VtolInputs>$(_VtolInputs) ":(exclude,icase,glob)**/*.user" ":(exclude,icase,glob)**/.vs/**" ":(exclude,icase,glob)**/.vscode/**"</_VtolInputs>
+      <_VtolGit>git --git-dir=.git --work-tree=. --no-optional-locks --no-replace-objects -c core.fsmonitor=false</_VtolGit>
+      <_VtolGitEnv>GIT_NO_LAZY_FETCH=1;GIT_TERMINAL_PROMPT=0;GIT_ALLOW_PROTOCOL=none</_VtolGitEnv>
+    </PropertyGroup>
+
+    <Exec Condition="Exists('$(MSBuildThisFileDirectory).git')" WorkingDirectory="$(MSBuildThisFileDirectory)"
+          Command="$(_VtolGit) rev-parse --verify HEAD" EnvironmentVariables="$(_VtolGitEnv)"
+          ConsoleToMSBuild="true" StandardOutputImportance="Low" StandardErrorImportance="Low"
+          Timeout="5000" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true">
+      <Output TaskParameter="ExitCode" PropertyName="_VtolHeadResult" />
+      <Output TaskParameter="ConsoleOutput" PropertyName="_VtolHead" />
+    </Exec>
+    <PropertyGroup>
+      <_VtolCommit Condition="'$(_VtolHeadResult)' == '0' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(_VtolHead)', '\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z'))">$(_VtolHead)</_VtolCommit>
+    </PropertyGroup>
+    <Exec Condition="'$(_VtolCommit)' != 'unknown' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectName)', '\A[A-Za-z0-9_.-]+\z'))"
+          WorkingDirectory="$(MSBuildThisFileDirectory)" EnvironmentVariables="$(_VtolGitEnv)"
+          Command="$(_VtolGit) status --porcelain=v1 --no-renames --untracked-files=all --ignore-submodules=none -- $(_VtolInputs)"
+          ConsoleToMSBuild="true" StandardOutputImportance="Low" StandardErrorImportance="Low"
+          Timeout="5000" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true">
+      <Output TaskParameter="ExitCode" PropertyName="_VtolStatusResult" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_VtolChanges" />
+    </Exec>
+    <PropertyGroup Condition="'$(_VtolStatusResult)' == '0'">
+      <_VtolDirty>false</_VtolDirty>
+      <_VtolDirty Condition="'@(_VtolChanges->Count())' != '0'">true</_VtolDirty>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <_VtolMetadata Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>VTOLVRMods.Commit</_Parameter1>
+        <_Parameter2>$(_VtolCommit)</_Parameter2>
+      </_VtolMetadata>
+      <_VtolMetadata Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>VTOLVRMods.Build</_Parameter1>
+        <_Parameter2>$(_VtolConfig) / SDK $(_VtolSdk) / $(_VtolOrigin)</_Parameter2>
+      </_VtolMetadata>
+      <_VtolMetadata Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>VTOLVRMods.Dirty</_Parameter1>
+        <_Parameter2>$(_VtolDirty)</_Parameter2>
+      </_VtolMetadata>
+    </ItemGroup>
+    <WriteCodeFragment Language="C#" AssemblyAttributes="@(_VtolMetadata)" OutputFile="$(IntermediateOutputPath)VTOLVRMods.Origin.g.cs">
+      <Output TaskParameter="OutputFile" ItemName="Compile" />
+      <Output TaskParameter="OutputFile" ItemName="FileWrites" />
+    </WriteCodeFragment>
+  </Target>
 </Project>

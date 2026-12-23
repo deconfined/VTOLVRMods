@@ -11,6 +11,7 @@ internal static class Cli
         WorkshopPublisher.exe                         Open the desktop publisher
         WorkshopPublisher.exe gui [--offline]         Inspect staged files without Steam
         WorkshopPublisher.exe status [--offline] [--json]
+        WorkshopPublisher.exe compare                 Compare installed DLLs, staged releases and Git without syncing
         WorkshopPublisher.exe init                    Create missing workshop.json files in source projects
         WorkshopPublisher.exe stage [MOD ...]         Stage verified GitHub releases (default: ReleaseMods.json)
         WorkshopPublisher.exe stage --local [MOD ...] Build and stage from local sources instead
@@ -47,7 +48,7 @@ internal static class Cli
             "create" => Edits.Concat(["--yes", "--allow-older", "--dry-run"]),
             "retry" => ["--yes", "--allow-older", "--dry-run"],
             "stage" => ["--local"],
-            "notes" or "verify" or "init" => Array.Empty<string>(),
+            "notes" or "verify" or "init" or "compare" => Array.Empty<string>(),
             _ => throw new ArgumentException("Unknown command. Use --help.")
         };
         for (int i = 1; i < args.Length; i++)
@@ -71,7 +72,7 @@ internal static class Cli
         if (command == "publish" && changed == (names.Count > 0)) throw new ArgumentException("Choose --changed or one or more mod names.");
         if (command == "create" && names.Count == 0) throw new ArgumentException("create requires at least one explicit mod name.");
         if (command == "notes" && names.Count != 1) throw new ArgumentException("notes requires one mod name.");
-        if (command is "status" or "init" && names.Count != 0) throw new ArgumentException($"{command} operates on all projects.");
+        if (command is "status" or "init" or "compare" && names.Count != 0) throw new ArgumentException($"{command} operates on all projects.");
         if (names.Count != 1 && Edits.Any(key => key != "--notes-dir" && Has(key)))
             throw new ArgumentException("Per-item edits require one explicit mod name. Use --notes-dir for batch notes.");
         if (new[] { "--notes", "--notes-dir", "--notes-file" }.Count(Has) > 1)
@@ -84,6 +85,16 @@ internal static class Cli
             bool local = Has("--local");
             Console.WriteLine(local ? "Building and staging local sources…" : "Staging GitHub releases…");
             await publisher.StageAsync(names, local, Console.WriteLine);
+            return 0;
+        }
+        if (command == "compare")
+        {
+            var review = await publisher.ReviewLocalSyncAsync();
+            Console.WriteLine($"Local installation: {review.Mods}\nIdentical: {review.Matching} · Different: {review.Changes.Count}");
+            foreach (var change in review.Changes)
+                Console.WriteLine($"\n{change.Summary}\n{(change.Preselected ? "Eligible" : "Approval required")}\n{change.Details}");
+            foreach (var reason in review.Skipped) Console.WriteLine("Skipped: " + reason);
+            Console.WriteLine("Comparison only. No DLLs replaced.");
             return 0;
         }
         if (command == "verify") return PrintResults(await publisher.VerifyAsync(names));
