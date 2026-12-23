@@ -343,7 +343,7 @@ namespace F16RealismMod
 
     internal sealed class ViperHsdTsdController : MonoBehaviour
     {
-        private const int MaxPooledTrackIcons = 48;
+        private const int InitialTrackIcons = 48;
         private const int MaxPooledGpsIcons = 16;
         private const float CompactOsbFontScale = 0.67f;
         private const float CompactOsbBgHeightScale = 0.72f;
@@ -382,8 +382,58 @@ namespace F16RealismMod
             internal Text Label;
             internal RectTransform VelLine;
             internal int TscIdx;
-            internal Actor Actor;
             internal Vector2 UiPos;
+        }
+
+        // SAR can fill the initial pool before the first airborne track arrives.
+        // Reuse the high-water mark, but only draw and hit-test this refresh's slots.
+        private sealed class TrackIconPool
+        {
+            private readonly List<TrackIconSlot> slots = new List<TrackIconSlot>(InitialTrackIcons);
+            internal int Count { get; private set; }
+            internal TrackIconSlot this[int index] => slots[index];
+
+            internal void BeginFrame() => Count = 0;
+
+            internal TrackIconSlot AddSlot()
+            {
+                var slot = new TrackIconSlot();
+                slots.Add(slot);
+                return slot;
+            }
+
+            internal TrackIconSlot Assign(int tscIdx, Vector2 uiPos)
+            {
+                TrackIconSlot slot = Count == slots.Count ? AddSlot() : slots[Count];
+                Count++;
+                slot.TscIdx = tscIdx;
+                slot.UiPos = uiPos;
+                return slot;
+            }
+
+            internal int Pick(Vector2 cursor)
+            {
+                int bestIdx = -1;
+                float bestDistSqr = 9f * 9f;
+                for (int i = 0; i < Count; i++)
+                {
+                    TrackIconSlot slot = slots[i];
+                    if (slot.TscIdx < 0) continue;
+                    float dSqr = (slot.UiPos - cursor).sqrMagnitude;
+                    if (dSqr < bestDistSqr)
+                    {
+                        bestDistSqr = dSqr;
+                        bestIdx = slot.TscIdx;
+                    }
+                }
+                return bestIdx;
+            }
+
+            internal void Clear()
+            {
+                slots.Clear();
+                Count = 0;
+            }
         }
 
         private bool initStarted;
@@ -444,7 +494,7 @@ namespace F16RealismMod
         private float activeOuterR = 43.0f;
 
         // Pooled UI slots & textures
-        private readonly List<TrackIconSlot> trackPool = new List<TrackIconSlot>(MaxPooledTrackIcons);
+        private readonly TrackIconPool trackPool = new TrackIconPool();
         private readonly List<RectTransform> gpsPool = new List<RectTransform>(MaxPooledGpsIcons);
         private readonly List<Text> gpsLabels = new List<Text>(MaxPooledGpsIcons);
         private readonly List<int> hostileCycleOrder = new List<int>();
@@ -763,41 +813,8 @@ namespace F16RealismMod
                 gpsLabels.Add(glbl);
             }
 
-            // Pre-allocate fused track slots (zero per-frame allocations!)
-            for (int i = 0; i < MaxPooledTrackIcons; i++)
-            {
-                GameObject slotGo = new GameObject("Track_" + i, typeof(RectTransform));
-                slotGo.layer = uiLayer;
-                RectTransform rt = slotGo.GetComponent<RectTransform>();
-                rt.SetParent(scopeClipRt, false);
-                rt.sizeDelta = new Vector2(6f, 6f);
-
-                RectTransform velLine = CreateBarObj(rt, "Vel", Color.white, new Vector2(0.55f, 5.0f));
-                velLine.pivot = new Vector2(0.5f, 0f);
-                velLine.anchoredPosition = Vector2.zero;
-
-                GameObject imgGo = new GameObject("Icon", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-                imgGo.layer = uiLayer;
-                RectTransform irt = imgGo.GetComponent<RectTransform>();
-                irt.SetParent(rt, false);
-                irt.sizeDelta = new Vector2(5.0f, 5.0f);
-                Image img = imgGo.GetComponent<Image>();
-                img.sprite = chevronSprite;
-                img.raycastTarget = false;
-
-                Text lbl = CreateSmallText(rt, "Tag", new Vector2(0f, -4.2f), new Vector2(28f, 5f), font, 2.7f, Color.white);
-                slotGo.SetActive(false);
-
-                trackPool.Add(new TrackIconSlot
-                {
-                    Root = slotGo,
-                    Rt = rt,
-                    Icon = img,
-                    Label = lbl,
-                    VelLine = velLine,
-                    TscIdx = -1
-                });
-            }
+            for (int i = 0; i < InitialTrackIcons; i++)
+                BuildTrackIcon(trackPool.AddSlot(), i, font);
 
             // Selection highlight & SOI cursor
             selectedRingRt = CreateIconObj(scopeClipRt, "SelectedBox", squareSprite, new Color(1.0f, 1.0f, 0.25f, 1f), new Vector2(7.0f, 7.0f));
@@ -838,6 +855,25 @@ namespace F16RealismMod
 
             registeredTsdPage = new F16RegisteredMfdPage(mgr, tsdPage, MFD.MFDButtons.T2, "TSD", "Block 70 Fused HSD / Tactical Situation Display");
             RefreshButtonLabels();
+        }
+
+        private void BuildTrackIcon(TrackIconSlot slot, int index, Font font)
+        {
+            slot.Root = new GameObject("Track_" + index, typeof(RectTransform));
+            slot.Root.SetActive(false);
+            slot.Root.layer = scopeClipRt.gameObject.layer;
+            slot.Rt = slot.Root.GetComponent<RectTransform>();
+            slot.Rt.SetParent(scopeClipRt, false);
+            slot.Rt.sizeDelta = new Vector2(6f, 6f);
+            // Slots created after page setup must still sit below the selection box and cursor.
+            if (selectedRingRt != null)
+                slot.Rt.SetSiblingIndex(selectedRingRt.GetSiblingIndex());
+
+            slot.VelLine = CreateBarObj(slot.Rt, "Vel", Color.white, new Vector2(0.55f, 5f));
+            slot.VelLine.pivot = new Vector2(0.5f, 0f);
+            slot.VelLine.anchoredPosition = Vector2.zero;
+            slot.Icon = CreateIconObj(slot.Rt, "Icon", chevronSprite, Color.white, new Vector2(5f, 5f)).GetComponent<Image>();
+            slot.Label = CreateSmallText(slot.Rt, "Tag", new Vector2(0f, -4.2f), new Vector2(28f, 5f), font, 2.7f, Color.white);
         }
 
         private void BuildJhmcsCue(Transform localTf)
@@ -1291,20 +1327,7 @@ namespace F16RealismMod
         private void OnTsdCursorClick()
         {
             if (tsc == null) return;
-            int bestIdx = -1;
-            float bestDistSqr = 9.0f * 9.0f;
-
-            for (int i = 0; i < trackPool.Count; i++)
-            {
-                TrackIconSlot slot = trackPool[i];
-                if (!slot.Root.activeSelf || slot.TscIdx < 0) continue;
-                float dSqr = (slot.UiPos - cursorPos).sqrMagnitude;
-                if (dSqr < bestDistSqr)
-                {
-                    bestDistSqr = dSqr;
-                    bestIdx = slot.TscIdx;
-                }
-            }
+            int bestIdx = trackPool.Pick(cursorPos);
 
             if (bestIdx >= 0)
                 tsc.SelectTarget(bestIdx);
@@ -1643,7 +1666,8 @@ namespace F16RealismMod
                 gpsPool[i].gameObject.SetActive(false);
 
             // Populate correlated tracks from TacticalSituationController.infos
-            int usedTracks = 0;
+            int previousTracks = trackPool.Count;
+            trackPool.BeginFrame();
             int selectedIdx = tsc.SelectedIndex();
             bool selectedVisible = false;
             Vector2 selectedUiPos = Vector2.zero;
@@ -1653,7 +1677,6 @@ namespace F16RealismMod
             {
                 foreach (var kv in tsc.infos)
                 {
-                    if (usedTracks >= MaxPooledTrackIcons) break;
                     var info = kv.Value as TacticalSituationController.TSActorTargetInfo;
                     if (info == null || info.actor == null || !info.actor.alive || info.actor == myActor)
                         continue;
@@ -1678,10 +1701,9 @@ namespace F16RealismMod
                     if (!ViperHsdLogic.ProjectWorldToHsd(ownPos, ownFwd, worldPos, rangeM, activeOuterR, activeHalfW, activeHalfH, activeOwnY, out uiPos))
                         continue;
 
-                    TrackIconSlot slot = trackPool[usedTracks++];
-                    slot.TscIdx = info.tscIdx;
-                    slot.Actor = a;
-                    slot.UiPos = uiPos;
+                    TrackIconSlot slot = trackPool.Assign(info.tscIdx, uiPos);
+                    if (ReferenceEquals(slot.Root, null))
+                        BuildTrackIcon(slot, trackPool.Count - 1, topStatusText.font);
                     slot.Rt.anchoredPosition = uiPos;
 
                     bool hasOwnAesa = !friendly && F16IrstController.HasActiveOwnRadarTrack(radarUI, a);
@@ -1769,12 +1791,8 @@ namespace F16RealismMod
                 }
             }
 
-            for (int i = usedTracks; i < MaxPooledTrackIcons; i++)
-            {
-                trackPool[i].TscIdx = -1;
-                trackPool[i].Actor = null;
+            for (int i = trackPool.Count; i < previousTracks; i++)
                 trackPool[i].Root.SetActive(false);
-            }
 
             if (selectedRingRt != null)
             {
@@ -1810,7 +1828,7 @@ namespace F16RealismMod
                 }
                 else
                 {
-                    bottomInfoText.text = "TRKS:" + usedTracks + "  SOI:" + (tsdPage.isSOI ? "ACT" : "OFF");
+                    bottomInfoText.text = "TRKS:" + trackPool.Count + "  SOI:" + (tsdPage.isSOI ? "ACT" : "OFF");
                 }
             }
         }

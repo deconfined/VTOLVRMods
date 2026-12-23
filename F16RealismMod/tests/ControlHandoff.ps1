@@ -310,11 +310,40 @@ $pRing = [object[]]@(
 Assert-True ([bool]$proj9.Invoke($null, $pRing)) 'outer-ring range target fits inside depressed scope'
 Assert-Near $pRing[8].y 27.0 0.01 'outer-ring target lands exactly on depressed outer ring (y=+27)'
 
+$allTracks = [Enum]::Parse($filtType, 'All')
 $airOnly = [Enum]::Parse($filtType, 'AirOnly')
 $gndOnly = [Enum]::Parse($filtType, 'GroundAndSam')
 Assert-True ([bool]$filt.Invoke($null, @($airOnly, $true, $false))) 'AirOnly keeps air'
 Assert-True (-not [bool]$filt.Invoke($null, @($airOnly, $false, $true))) 'AirOnly drops surface'
 Assert-True ([bool]$filt.Invoke($null, @($gndOnly, $false, $true))) 'GroundAndSam keeps surface'
+
+# A full SAR sweep can precede the first aircraft in the fused track list.
+# Exercise the same pool across B3 changes; hidden slots must not catch the cursor.
+$poolType = $mod.GetType('F16RealismMod.ViperHsdTsdController+TrackIconPool', $true)
+$pool = [Activator]::CreateInstance($poolType)
+$beginFrame = $poolType.GetMethod('BeginFrame', $instFlags)
+$assignTrack = $poolType.GetMethod('Assign', $instFlags)
+$pickTrack = $poolType.GetMethod('Pick', $instFlags)
+$airPos = [UnityEngine.Vector2]::new(23, 20)
+$groundPos = [UnityEngine.Vector2]::new(-25, -10)
+foreach ($mode in @($allTracks, $airOnly, $gndOnly, $allTracks)) {
+    $beginFrame.Invoke($pool, $null)
+    foreach ($id in 0..64) {
+        $air = $id -eq 64
+        if (!$filt.Invoke($null, @($mode, $air, !$air))) { continue }
+        $pos = if ($air) { $airPos } else { [UnityEngine.Vector2]::new(-25 + 3 * ($id % 8), -10 + 3 * [Math]::Floor($id / 8)) }
+        [void]$assignTrack.Invoke($pool, @($id, $pos))
+    }
+    $airPick = $pickTrack.Invoke($pool, @($airPos))
+    $groundPick = $pickTrack.Invoke($pool, @($groundPos))
+    Assert-True ($airPick -eq $(if ($mode -eq $gndOnly) { -1 } else { 64 })) "$mode aircraft after 64 ground returns"
+    Assert-True ($groundPick -eq $(if ($mode -eq $airOnly) { -1 } else { 0 })) "$mode ground return at cursor"
+}
+$beginFrame.Invoke($pool, $null)
+[void]$assignTrack.Invoke($pool, @(65, $airPos))
+Assert-True ($pickTrack.Invoke($pool, @($groundPos)) -eq -1) 'Dropped contacts cannot be picked from inactive slots'
+Assert-True ($pickTrack.Invoke($pool, @($airPos)) -eq 65) 'Reused slot selects its new track'
+Write-Output 'F16 TSD mixed tracks and ALL / AIR / GND / ALL transitions passed.'
 
 # Sensor fusion source tag precedence: AESA > TGP > IRST > L16 > DRWR > RWR
 $fmtSrc = $hsd.GetMethod('FormatSourceTag', $staticFlags)

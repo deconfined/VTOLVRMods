@@ -42,7 +42,7 @@ The F-16's center vertical pedestal display ([b]Tall_MFD[/b]) works like the rea
 [*][b]R5 — CLR:[/b] Clear current TSD selection (also clears paired ARAD emitter selection).
 [*][b]B1 — TGP:[/b] Slew Sniper XR targeting pod directly onto the selected TSD track.
 [*][b]B2 — GPS-S:[/b] Send selected TSD track coordinates directly to your active GPS target group.
-[*][b]B3 — ALL / AIR / GND / THR:[/b] Filter displayed tracks.
+[*][b]B3 — ALL / AIR / GND:[/b] ALL shows airborne and surface tracks together. AIR shows aircraft and missiles. GND shows ground units, SAMs and ships.
 [*][b]B4 — DECL:[/b] Declutter extra labels/overlays.
 [/list]
 

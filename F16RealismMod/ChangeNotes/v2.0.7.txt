@@ -1,0 +1,5 @@
+v2.0.7 — F-16 TSD mixed contacts
+
+- Fixed an issue where ground returns could fill the TSD and hide aircraft in ALL mode.
+- Contacts beyond the first 48 now appear on the scope and can be selected with the cursor.
+- Corrected the pilot guide to list the three B3 filters: ALL, AIR and GND.
