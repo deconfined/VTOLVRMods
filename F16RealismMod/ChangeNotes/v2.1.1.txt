@@ -1,0 +1,5 @@
+v2.1.1 — Viper Shield and ALQ-184 automatic handoffs
+
+- Fixed a case where Viper Shield could leave the pod idle while other threats went uncovered.
+- In POD AUTO, Viper Shield can hand mid- and high-band contacts to the ALQ-184 to cover low-band threats or contacts outside the pod's field of view.
+- Pilot-directed assignments keep their channels. Automatic coverage adjusts when pod power, transmit consent or target visibility changes.

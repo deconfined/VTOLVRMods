@@ -13,7 +13,6 @@ namespace F16RealismMod
         private RadarJammer pod;
         private bool podWarm;
         private int podTx;
-        private readonly float[] podAssignedTime = new float[2];
         private F16RegisteredMfdPage registeredPodPage;
         private F16PageButton podButton, controlBtn, powerBtn, consentBtn, programBtn;
         private F16PageButton[] manualButtons;
@@ -82,7 +81,7 @@ namespace F16RealismMod
                 podTx = 0;
                 podWarm = false;
                 podMessage = null;
-                Array.Clear(podAssignedTime, 0, podAssignedTime.Length);
+                Array.Clear(txAssignedTime, ViperChannelPlan.PairSize, ViperChannelPlan.PairSize);
                 if (pod == null)
                 {
                     ClosePodPage();
@@ -107,6 +106,7 @@ namespace F16RealismMod
             podWarm = false;
             podControl.PowerChanged(state == 1);
             if (state == 0) StopPod(true);
+            nextEvalTime = Time.time;
             podMessage = null;
             RefreshPodPage();
         }
@@ -116,6 +116,7 @@ namespace F16RealismMod
             if (pod == null || podControl.Mode == ViperPodMode.Off) return;
             if (!podControl.NativeProgram) StopPod(true);
             podControl.SelectProgram();
+            nextEvalTime = Time.time;
             podMessage = null;
             RefreshPodPage();
         }
@@ -173,6 +174,7 @@ namespace F16RealismMod
             if (!podWarm) podPanel.Power.RemoteSetState(0);
             else if (podPanel.Consent()) podPanel.ToggleConsent();
             StopPod(false);
+            nextEvalTime = Time.time;
             RefreshPodPage();
         }
 

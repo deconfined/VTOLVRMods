@@ -329,35 +329,92 @@ Assert-True ($native.GetValue($podControl)) 'OFF cycles back to the independent 
 [void]$panel.Invoke($podControl,$null)
 Assert-True (!$coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'Replaced equipment must not inherit automatic control'
 
-# Ranked contacts are shared by the internal and external transmitters.
+# Plan the whole picture, not one transmitter at a time. Slots 0/1 are internal,
+# 2/3 external. Test inputs are in descending order from the threat scorer.
 $threatType = $mod.GetType('F16RealismMod.ViperThreat', $true)
 $ranked = [Activator]::CreateInstance([Collections.Generic.List[object]].GetGenericTypeDefinition().MakeGenericType($threatType))
-$claim = $ew.GetMethod('ClaimThreat', $staticFlags)
-function Add-EwThreat([single]$points, [bool]$eligible, [bool]$locked) {
+$planType = $mod.GetType('F16RealismMod.ViperChannelPlan', $true)
+$planner = [Activator]::CreateInstance($planType)
+$schedule = $planType.GetMethod('Schedule', $instFlags)
+$vs = 3
+$both = 15
+function Add-EwThreat([single]$scoreValue, [int]$eligible, [int]$current = -1, [single]$age = 5, [bool]$locked = $false) {
     $entry = [Activator]::CreateInstance($threatType)
-    $threatType.GetField('Score', $instFlags).SetValue($entry, $points)
-    $threatType.GetField('PodEligible', $instFlags).SetValue($entry, $eligible)
+    $threatType.GetField('Score', $instFlags).SetValue($entry, $scoreValue)
+    $threatType.GetField('EligibleSlots', $instFlags).SetValue($entry, $eligible)
+    $threatType.GetField('ActiveSlot', $instFlags).SetValue($entry, $current)
+    $threatType.GetField('HeldSeconds', $instFlags).SetValue($entry, $age)
     $threatType.GetField('IsLocked', $instFlags).SetValue($entry, $locked)
     $ranked.Add($entry)
 }
-function Claim-EwThreat([bool]$external, [int]$current, [single]$elapsed) {
-    $claim.Invoke($null,@($ranked,$external,$current,$elapsed))
+function Get-EwPlan([int]$available = 15) {
+    $slots = $schedule.Invoke($planner, @($ranked, $available))
+    $covered = [Collections.Generic.HashSet[int]]::new()
+    for ($i = 0; $i -lt 4; $i++) {
+        $target = $slots[$i]
+        if ($target -lt 0) { continue }
+        $mask = $threatType.GetField('EligibleSlots', $instFlags).GetValue($ranked[$target])
+        Assert-True (($available -band $mask -band (1 -shl $i)) -ne 0) "Unavailable transmitter $i assigned target $target"
+        Assert-True ($covered.Add($target)) "Duplicate assignment for contact $target"
+    }
+    return ,$slots
 }
-Add-EwThreat 190 $true $true
-Add-EwThreat 180 $false $true
-Add-EwThreat 150 $false $false
-Add-EwThreat 140 $true $false
-Add-EwThreat 135 $true $false
-Assert-True ((Claim-EwThreat $false -1 0) -eq 0 -and (Claim-EwThreat $false -1 0) -eq 1) 'Onboard channels get first choice'
-Assert-True ((Claim-EwThreat $true 0 0.1) -eq -1) 'A sticky pod channel cannot retain an emitter now covered internally'
-Assert-True ((Claim-EwThreat $true 2 0.1) -eq -1) 'The pod cannot retain an out-of-band or out-of-view contact'
-Assert-True ((Claim-EwThreat $true 4 1) -eq 4 -and (Claim-EwThreat $true -1 0) -eq 3) 'The pod preserves a valid assignment and fills only an unclaimed eligible contact'
-Assert-True ((Claim-EwThreat $true -1 0) -eq -1) 'Exhausted pod coverage must not duplicate another transmitter'
+
+# Two active mid-band emitters, then two lower-scored low-band arrivals during the hold.
+Add-EwThreat 160 $both 0 0.1
+Add-EwThreat 155 $both 1 0.1
+Assert-True (((Get-EwPlan) -join ',') -eq '0,1,-1,-1') 'A free pod should not cause gratuitous transfers'
+Add-EwThreat 120 $vs
+Add-EwThreat 115 $vs
+$mixed = Get-EwPlan
+Assert-True (($mixed[0..1] | Sort-Object) -join ',' -eq '2,3') 'Both low-band contacts require internal coverage'
+Assert-True (($mixed[2..3] | Sort-Object) -join ',' -eq '0,1') 'Both mid-band contacts must hand off to the pod'
+Assert-True (((Get-EwPlan 0) -join ',') -eq '-1,-1,-1,-1') 'Inhibited channels cannot retain stale assignments'
+Assert-True (((Get-EwPlan $vs) -join ',') -eq '0,1,-1,-1') 'Without pod consent the two highest threats stay internal'
+$reserved = Get-EwPlan 14
+Assert-True ($reserved[0] -eq -1 -and $reserved[1] -eq 2 -and (($reserved[2..3] | Sort-Object) -join ',') -eq '0,1') 'Manual TX1 stays reserved while the other three channels rebalance'
+
 $ranked.Clear()
-Add-EwThreat 165 $true $true
-Add-EwThreat 140 $true $false
-Assert-True ((Claim-EwThreat $true 1 0.1) -eq -1 -and (Claim-EwThreat $true -1 0) -eq 0) 'A lock can displace a held pod assignment'
-Write-Output 'F16 Viper Shield, ALQ-184 control, assignment and transmission indications passed.'
+Add-EwThreat 160 $both 2 0.1
+Add-EwThreat 155 $both 3 0.1
+Add-EwThreat 120 $vs 0 0.1
+Add-EwThreat 115 $vs 1 0.1
+Assert-True (((Get-EwPlan) -join ',') -eq '2,3,0,1') 'An unchanged picture must not bounce assignments back'
+Assert-True (((Get-EwPlan $vs) -join ',') -eq '2,3,-1,-1') 'Pod loss drops only pod slots while the internal hold remains valid'
+Assert-True (((Get-EwPlan) -join ',') -eq '2,3,0,1') 'Restoring pod coverage must recover all eligible contacts'
+
+# A target crosses out of the pod field of view while both internal channels are busy.
+$ranked.Clear()
+Add-EwThreat 170 $both 0 0.2
+Add-EwThreat 160 $vs 1 0.2
+Add-EwThreat 145 $vs 2 0.2
+Add-EwThreat 125 $both 3 0.2
+Assert-True (((Get-EwPlan) -join ',') -eq '2,1,0,3') 'Move the compatible incumbent, not the two unaffected channels'
+
+# With no free channel, moving a contact must not bypass lock/dwell/score rules.
+$ranked.Clear()
+Add-EwThreat 150 $vs
+Add-EwThreat 149 $both 0
+Add-EwThreat 145 $vs 1
+Add-EwThreat 141 $both 2
+Add-EwThreat 132 $both 3
+Assert-True (((Get-EwPlan) -join ',') -eq '1,2,3,4') 'Small score changes must not reshuffle a saturated plan'
+$ranked.Clear()
+Add-EwThreat 185 $vs -1 0 $true
+Add-EwThreat 160 $both 0 0.1 $true
+Add-EwThreat 158 $vs 1 0.1 $true
+Add-EwThreat 136 $both 2 0.1
+Add-EwThreat 120 $both 3 0.1
+Assert-True (((Get-EwPlan) -join ',') -eq '0,2,3,1') 'A lock can displace the weakest reachable pod target via a handoff'
+$ranked.Clear()
+Add-EwThreat 150 $vs
+Add-EwThreat 140 $vs
+Add-EwThreat 130 $vs
+Add-EwThreat 10 $both
+Assert-True (((Get-EwPlan) -join ',') -eq '0,1,3,-1') 'Unreachable contacts must not consume a pod slot or hide a later eligible one'
+$ranked.Clear()
+Assert-True (((Get-EwPlan) -join ',') -eq '-1,-1,-1,-1') 'Lost contacts must leave no stale assignments'
+Write-Output 'F16 Viper Shield and ALQ-184 coverage, handoffs, pilot overrides and indicators passed.'
 
 # =========================================================================
 # 5. Block 70 Fused HSD/TSD projection & filtering

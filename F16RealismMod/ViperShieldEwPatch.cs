@@ -24,8 +24,9 @@ namespace F16RealismMod
         internal bool IsLocked;
         internal float DistanceMeters;
         internal float Score;
-        internal bool PodEligible;
-        internal bool Claimed;
+        internal int EligibleSlots;
+        internal int ActiveSlot;
+        internal float HeldSeconds;
     }
 
     /// <summary>
@@ -149,33 +150,6 @@ namespace F16RealismMod
             return RadarJammer.TransmitModes.NOISE;
         }
 
-        // A nonnegative current index is the hold pass. A displaced channel must wait
-        // for the fill pass so it cannot steal another channel's stable assignment.
-        internal static int ClaimThreat(List<ViperThreat> ranked, bool forPod, int current, float elapsed)
-        {
-            int best = -1;
-            for (int i = 0; i < ranked.Count; i++)
-            {
-                if (ranked[i].Claimed || (forPod && !ranked[i].PodEligible)) continue;
-                best = i;
-                break;
-            }
-            if (best < 0) return -1;
-            if (current >= 0 && current != best)
-            {
-                var held = ranked[current];
-                var next = ranked[best];
-                if (held.Claimed || (forPod && !held.PodEligible) ||
-                    !ShouldHoldCurrentTarget(true, held.IsLocked, held.Score, next.IsLocked, next.Score, elapsed))
-                    return -1;
-                best = current;
-            }
-            var chosen = ranked[best];
-            chosen.Claimed = true;
-            ranked[best] = chosen;
-            return best;
-        }
-
         internal static string TransmissionTag(bool hasPod, bool internalActive, bool podActive)
         {
             if (podActive) return internalActive ? "BOTH" : "POD";
@@ -272,8 +246,10 @@ namespace F16RealismMod
         private RadarJammer.TransmitModes tx1PreferredMode = RadarJammer.TransmitModes.NOISE;
         private readonly List<ViperThreat> sortedThreats = new List<ViperThreat>();
         private readonly HashSet<Actor> seenEmitters = new HashSet<Actor>();
-        private readonly int[] chosenThreatIdx = new int[2];
-        private readonly float[] txAssignedTime = new float[2];
+        private readonly ViperChannelPlan channelPlan = new ViperChannelPlan();
+        private readonly RadarJammer.JTransmitter[] autoChannels = new RadarJammer.JTransmitter[ViperChannelPlan.ChannelCount];
+        private readonly float[] txAssignedTime = new float[ViperChannelPlan.ChannelCount];
+        private readonly Actor[] pilotTargets = new Actor[ViperChannelPlan.PairSize];
         private float nextEvalTime;
         private float nextUiRefreshTime;
 
@@ -383,7 +359,7 @@ namespace F16RealismMod
                 internalJammer.lowBandCapable = true;
                 internalJammer.midBandCapable = true;
                 internalJammer.highBandCapable = true;
-                internalJammer.transmitterCount = 2;
+                internalJammer.transmitterCount = ViperChannelPlan.PairSize;
                 internalJammer.maxDrfmDecoys = 2;
                 internalJammer.maxPowerOutput = 900f;
                 internalJammer.directionalPower = 11000f;
@@ -449,14 +425,45 @@ namespace F16RealismMod
             return eq != null && F16VehicleUtil.StripClone(eq.gameObject.name).Equals("ViperHTS", StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>
-        /// Commands Viper Shield TX0 (or TX1 if TX0 is occupied on a different threat) to jam a specific
-        /// TacticalSituationController track (invoked from TSD -> L5 "JAM" or EW -> R1).
-        /// </summary>
+        private Actor AssignedActor(RadarJammer.JTransmitter tx)
+        {
+            if (tx == null || !tx.isTransmitting) return null;
+            if (tx.aradTarget != null) return tx.aradTarget;
+            if (tx.tsdTarget != null) return tx.tsdTarget.actor;
+            return tx.targetMode == RadarJammer.JTransmitter.TargetModes.TGP && wm != null && wm.opticalTargeter != null
+                ? wm.opticalTargeter.lockedActor : null;
+        }
+
+        // Reuse an existing assignment first. A new pilot command takes a free
+        // channel or an automatic one before replacing a previous pilot command.
+        private int PilotChannel(Actor actor)
+        {
+            int idle = -1, automatic = -1, occupied = -1;
+            int count = Math.Min(pilotTargets.Length, internalJammer.transmitters.Length);
+            for (int i = 0; i < count; i++)
+            {
+                var tx = internalJammer.transmitters[i];
+                if (tx == null) continue;
+                var target = AssignedActor(tx);
+                if (target == actor) return i;
+                if (!tx.isTransmitting && idle < 0) idle = i;
+                if (pilotTargets[i] == null || pilotTargets[i] != target) automatic = i;
+                occupied = i;
+            }
+            return idle >= 0 ? idle : automatic >= 0 ? automatic : occupied;
+        }
+
         internal bool JamTscTarget(TacticalSituationController.TSActorTargetInfo info)
         {
             if (!initialized || shutdown || internalJammer == null || internalJammer.transmitters == null || info == null || info.actor == null)
                 return false;
+
+            if (podControl.Mode == ViperPodMode.Manual && pod != null && pod.transmitters != null)
+                foreach (var external in pod.transmitters)
+                    if (AssignedActor(external) == info.actor) return true;
+
+            int txIdx = PilotChannel(info.actor);
+            if (txIdx < 0) return false;
 
             // A deliberate single-track JAM must not silently rearm the automatic pod.
             if (!masterXmitEnabled || shieldMode == ViperShieldMode.Standby)
@@ -466,20 +473,9 @@ namespace F16RealismMod
                 RefreshEwButtons();
             }
 
-            int txIdx = 0;
-            if (internalJammer.transmitters.Length > 1 &&
-                internalJammer.transmitters[0] != null &&
-                internalJammer.transmitters[0].isTransmitting &&
-                internalJammer.transmitters[0].aradTarget != info.actor)
-            {
-                txIdx = 1;
-            }
-
-            RadarJammer.JTransmitter tx = internalJammer.transmitters[txIdx];
-            if (tx == null) return false;
-
-            if (tx.isTransmitting)
-                try { internalJammer.StopJam(txIdx); } catch { }
+            var tx = internalJammer.transmitters[txIdx];
+            if (tx.isTransmitting) internalJammer.StopJam(txIdx);
+            pilotTargets[txIdx] = null;
 
             Actor.Roles role = info.actor.finalCombatRole != Actor.Roles.None ? info.actor.finalCombatRole : info.actor.role;
             EMBands band = ViperShieldLogic.ClassifyBand(info.radarFrequency, role == Actor.Roles.Air, role == Actor.Roles.Ship);
@@ -507,11 +503,12 @@ namespace F16RealismMod
                 tx.SetTSDTarget(info, false);
             }
 
-            internalJammer.BeginJam(txIdx);
-            if (txIdx < txAssignedTime.Length)
-                txAssignedTime[txIdx] = Time.time;
+            tx.UpdateTargetData(info.estimatedPosition, info.estimatedVelocity);
+            bool started = internalJammer.BeginJam(txIdx);
+            if (started) pilotTargets[txIdx] = info.actor;
+            nextEvalTime = Time.time;
             RefreshEwPageDisplay();
-            return true;
+            return started;
         }
 
         private static string ContactSymbol(ModuleRWR.RWRContact c) =>
@@ -531,6 +528,7 @@ namespace F16RealismMod
 
         private void StopManagedJamming()
         {
+            Array.Clear(pilotTargets, 0, pilotTargets.Length);
             if (podControl.Mode == ViperPodMode.Auto) StopPod(false);
             if (internalJammer == null || internalJammer.transmitters == null) return;
             foreach (var tx in internalJammer.transmitters)
@@ -802,16 +800,21 @@ namespace F16RealismMod
 
             bool coordinated = PodCoordinated;
             if (podControl.Mode == ViperPodMode.Auto && !coordinated) StopPod(false);
-            // An independently operated pod gets first claim on its own active targets.
-            if (podControl.Mode == ViperPodMode.Manual && pod != null && pod.transmitters != null)
+            Array.Clear(autoChannels, 0, autoChannels.Length);
+            int available = CollectChannels(internalJammer, 0);
+            if (coordinated)
+                available |= CollectChannels(pod, ViperChannelPlan.PairSize);
+            else if (podControl.Mode == ViperPodMode.Manual && pod != null && pod.transmitters != null)
             {
+                // The pod's own program and pilot-directed channels are read-only.
                 foreach (var tx in pod.transmitters)
                 {
-                    if (tx == null || !tx.isTransmitting) continue;
-                    if (tx.aradTarget != null) seenEmitters.Add(tx.aradTarget);
-                    else if (tx.tsdTarget != null && tx.tsdTarget.actor != null) seenEmitters.Add(tx.tsdTarget.actor);
+                    var actor = AssignedActor(tx);
+                    if (actor != null) seenEmitters.Add(actor);
                 }
             }
+
+            float now = Time.time;
             ModuleRWR.RWRContact[] contacts = rwr.contacts;
             Vector3 myPos = myActor.position;
 
@@ -840,6 +843,22 @@ namespace F16RealismMod
 
                     if (!seenEmitters.Add(a)) continue;
                     var band = ViperShieldLogic.ClassifyBand(c.frequency, isAir, isShip);
+                    int eligible = 0;
+                    if ((available & ViperChannelPlan.Onboard) != 0 && CanCover(internalJammer, band, c))
+                        eligible |= ViperChannelPlan.Onboard;
+                    if ((available & ViperChannelPlan.External) != 0 && CanCover(pod, band, c))
+                        eligible |= ViperChannelPlan.External;
+
+                    int active = -1;
+                    for (int slot = 0; slot < autoChannels.Length; slot++)
+                    {
+                        var tx = autoChannels[slot];
+                        if (tx != null && tx.isTransmitting && tx.aradTarget == a)
+                        {
+                            active = slot;
+                            break;
+                        }
+                    }
                     sortedThreats.Add(new ViperThreat
                     {
                         Contact = c,
@@ -847,60 +866,78 @@ namespace F16RealismMod
                         IsLocked = c.locked,
                         DistanceMeters = dist,
                         Score = score,
-                        PodEligible = coordinated && pod.CanJamBand(band) && pod.IsTargetInFOV(c.estimatedPosition)
+                        EligibleSlots = eligible,
+                        ActiveSlot = active,
+                        HeldSeconds = active < 0 ? 0f : now - txAssignedTime[active]
                     });
                 }
             }
 
             sortedThreats.Sort((a, b) => b.Score.CompareTo(a.Score));
 
-            AssignAutoChannels(internalJammer, txAssignedTime, false);
-            if (coordinated) AssignAutoChannels(pod, podAssignedTime, true);
+            ApplyAutoPlan(channelPlan.Schedule(sortedThreats, available), now);
         }
 
-        private void AssignAutoChannels(RadarJammer jammer, float[] assignedTime, bool forPod)
+        private static bool CanCover(RadarJammer jammer, EMBands band, ModuleRWR.RWRContact contact)
         {
-            if (jammer == null || !jammer.jammerReady || jammer.transmitters == null) return;
-            int txCount = Math.Min(jammer.transmitters.Length, assignedTime.Length);
-            float now = Time.time;
+            return jammer.CanJamBand(band) && (jammer.fov >= 360f || jammer.IsTargetInFOV(contact.estimatedPosition));
+        }
 
-            for (int t = 0; t < txCount; t++)
+        private int CollectChannels(RadarJammer jammer, int offset)
+        {
+            if (jammer == null || !jammer.jammerReady || jammer.isRemote || jammer.transmitters == null) return 0;
+            int available = 0;
+            int count = Math.Min(ViperChannelPlan.PairSize, jammer.transmitters.Length);
+            for (int i = 0; i < count; i++)
             {
-                chosenThreatIdx[t] = -1;
-                var tx = jammer.transmitters[t];
-                if (tx == null || !tx.isTransmitting || tx.aradTarget == null) continue;
-                for (int i = 0; i < sortedThreats.Count; i++)
+                var tx = jammer.transmitters[i];
+                if (tx == null) continue;
+                if (offset == 0 && pilotTargets[i] != null)
                 {
-                    if (sortedThreats[i].Contact.radarActor != tx.aradTarget) continue;
-                    chosenThreatIdx[t] = ViperShieldLogic.ClaimThreat(sortedThreats, forPod, i, now - assignedTime[t]);
-                    break;
+                    if (AssignedActor(tx) == pilotTargets[i] && tx.hasTarget)
+                    {
+                        seenEmitters.Add(pilotTargets[i]);
+                        continue;
+                    }
+                    pilotTargets[i] = null;
                 }
+                autoChannels[offset + i] = tx;
+                available |= 1 << (offset + i);
+            }
+            return available;
+        }
+
+        private void ApplyAutoPlan(int[] targets, float now)
+        {
+            // Stop displaced assignments across BOTH banks before starting any
+            // replacements. Never briefly double-transmit during a handoff.
+            for (int slot = 0; slot < autoChannels.Length; slot++)
+            {
+                var tx = autoChannels[slot];
+                if (tx == null || !tx.isTransmitting) continue;
+                if (targets[slot] >= 0)
+                {
+                    var threat = sortedThreats[targets[slot]];
+                    var mode = ViperShieldLogic.SelectTransmitMode(shieldMode, threat.IsLocked);
+                    if (!ViperShieldLogic.NeedsTransmitterRestart(true, tx.aradTarget == threat.Contact.radarActor,
+                        tx.mode, mode, tx.emBand, threat.Band, now - txAssignedTime[slot])) continue;
+                }
+                tx.rj.StopJam(tx.index);
             }
 
-            for (int t = 0; t < txCount; t++)
+            for (int slot = 0; slot < autoChannels.Length; slot++)
             {
-                var tx = jammer.transmitters[t];
-                if (tx == null) continue;
-                int idx = chosenThreatIdx[t];
-                if (idx < 0) idx = ViperShieldLogic.ClaimThreat(sortedThreats, forPod, -1, 0f);
-                if (idx < 0)
-                {
-                    if (tx.isTransmitting) jammer.StopJam(t);
-                    continue;
-                }
-                var threat = sortedThreats[idx];
+                if (targets[slot] < 0) continue;
+                var tx = autoChannels[slot];
+                if (tx.isTransmitting) continue;
+                var threat = sortedThreats[targets[slot]];
                 var contact = threat.Contact;
-                var mode = ViperShieldLogic.SelectTransmitMode(shieldMode, threat.IsLocked);
-                if (!ViperShieldLogic.NeedsTransmitterRestart(tx.isTransmitting, tx.aradTarget == contact.radarActor,
-                    tx.mode, mode, tx.emBand, threat.Band, now - assignedTime[t])) continue;
-
-                if (tx.isTransmitting) jammer.StopJam(t);
                 tx.SetEMBand(threat.Band);
-                tx.mode = mode;
-                if (!forPod) tx.power = 1.0f;
+                tx.mode = ViperShieldLogic.SelectTransmitMode(shieldMode, threat.IsLocked);
+                if (slot < ViperChannelPlan.PairSize) tx.power = 1f;
                 tx.SetARADTarget(contact.radarActor, ContactSymbol(contact), false);
                 tx.UpdateTargetData(contact.estimatedPosition, contact.detectedVelocity);
-                if (jammer.BeginJam(t)) assignedTime[t] = now;
+                if (tx.rj.BeginJam(tx.index)) txAssignedTime[slot] = now;
             }
         }
 
