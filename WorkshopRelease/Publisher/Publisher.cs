@@ -28,20 +28,21 @@ internal sealed class Publisher : IDisposable
             "VTOLVRMods", "WorkshopPublisher");
     }
 
-    public Task StageAsync(IReadOnlyList<string> names, bool local, Action<string> log) => releases.StageAsync(names, local, log);
+    public Task StageAsync(IReadOnlyList<string> names, Action<string> log) => releases.StageAsync(names, log);
 
     public async Task<LocalSync> ReviewLocalSyncAsync()
     {
         LocalSync.RequireGameClosed();
         var catalog = Inventory.Scan(Root, mods, ReleaseNames, "Local", null);
-        var assets = catalog.Packages.Any(p => p.LocalMismatch) ? await releases.ReleaseAssetsAsync() : "";
+        var assets = catalog.Packages.Any(p => p.Installed != null && p.Version != null)
+            ? await releases.ReleaseAssetsAsync() : new GitHubReleases("");
         return LocalSync.Review(Root, Backups, catalog.Packages, assets);
     }
 
-    public LocalSync ReviewRestore(string id)
+    public async Task<LocalSync> ReviewRestoreAsync(string id)
     {
         LocalSync.RequireGameClosed();
-        return LocalSync.ReviewRestore(Root, Backups, id, ReleaseNames);
+        return LocalSync.ReviewRestore(Root, Backups, id, ReleaseNames, await releases.ReleaseAssetsAsync());
     }
 
     internal static string ListingNotes(Package package) =>
@@ -200,7 +201,7 @@ internal sealed class Publisher : IDisposable
         if (r.Tags != null) fields.Add("tags: " + string.Join(", ", r.Tags));
         if (r.Visibility != null) fields.Add("visibility: " + r.Visibility);
         string scope = r.ListingOnly ? "listing only · keep files" :
-            $"{Inventory.VersionLabel(r.Package.Version!)}  sha256:{r.Package.Sha256[..12]}";
+            $"GitHub {Inventory.VersionLabel(r.Package.Version!)}  sha256:{r.Package.Sha256[..12]}";
         if (r.ForceBinary) scope = $"Force binary update · {scope} · DllHash: {r.Package.Md5}";
         return $"{target}  {r.Package.Name}  {scope}" +
             (fields.Count == 0 ? "  ·  keep listing" : "  ·  " + string.Join("; ", fields));
@@ -235,6 +236,13 @@ internal sealed class Publisher : IDisposable
                 queue.Any(r => r.Create && SameTitle(r.Title!, next.Title!))))
                 throw new InvalidOperationException("An item with that title already exists: " + next.Title);
             queue.Add(next);
+        }
+        // Validate the whole batch before creating an item or writing a journal entry.
+        // PrepareUpload binds the copied files to these same fingerprints after approval.
+        if (queue.Any(r => !r.ListingOnly))
+        {
+            var published = await releases.ReleaseAssetsAsync();
+            published.VerifyUploads(queue);
         }
         if (dryRun) return queue.Select(r => new Receipt(r.Package.Name, r.Reservation ?? r.Package.Listing?.Id, true, Describe(r))).ToList();
         return await SendAsync(queue, journal, log);

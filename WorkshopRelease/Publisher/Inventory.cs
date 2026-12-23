@@ -95,6 +95,9 @@ internal static class Inventory
         return item;
     }
 
+    internal static string Fingerprint(string dllHash, string manifestHash, string? symbolsHash) =>
+        dllHash + manifestHash + symbolsHash;
+
     internal static Package Read(string folder, string name)
     {
         RequireName(name);
@@ -117,7 +120,7 @@ internal static class Inventory
         string md5 = Convert.ToHexStringLower(MD5.HashData(stream));
         string metadata = JsonSerializer.Serialize(meta with { DllHash = md5 });
         string pdb = Path.Combine(folder, pdbName);
-        string fingerprint = sha + Hash(path) + (File.Exists(pdb) ? Hash(pdb) : "");
+        string fingerprint = Fingerprint(sha, Hash(path), File.Exists(pdb) ? Hash(pdb) : null);
         return new Package(name, item.Title, item.Description ?? "", assembly.Version, null, State.Offline,
             null, null, null, null, item.Tags ?? [], sha, md5, metadata, fingerprint);
     }

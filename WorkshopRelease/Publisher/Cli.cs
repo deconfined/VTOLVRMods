@@ -14,7 +14,6 @@ internal static class Cli
         WorkshopPublisher.exe compare                 Compare installed DLLs, staged releases and Git without syncing
         WorkshopPublisher.exe init                    Create missing workshop.json files in source projects
         WorkshopPublisher.exe stage [MOD ...]         Stage verified GitHub releases (default: ReleaseMods.json)
-        WorkshopPublisher.exe stage --local [MOD ...] Build and stage from local sources instead
         WorkshopPublisher.exe notes MOD               Print staged version notes from ChangeNotes or its GitHub tag
         WorkshopPublisher.exe publish --changed       Sync changed packages and workshop.json for existing items
         WorkshopPublisher.exe publish MOD [MOD ...]   Explicit updates (including current DLLs)
@@ -31,11 +30,12 @@ internal static class Cli
           --preview JPG_OR_PNG, --tags "Weapon,Multiplayer Compatible,Host Enforced",
           --visibility Private|FriendsOnly|Unlisted|Public (updates only).
         Notes are always plain text. Each mod's workshop.json controls the listing, not the DLL.
-        A listing-only update leaves the installed files alone. Explicit overrides apply once.
+        Uploading files requires an exact stable GitHub release match, including forced updates.
+        Listing-only updates leave Workshop files alone. Explicit overrides apply once.
         Use the Steam Workshop page for Required Items. No Steam passwords or API keys needed.
         """;
 
-    private static readonly string[] Switches = ["--offline", "--local", "--json", "--changed", "--yes", "--dry-run", "--allow-older", "--force-binary"];
+    private static readonly string[] Switches = ["--offline", "--json", "--changed", "--yes", "--dry-run", "--allow-older", "--force-binary"];
     private static readonly string[] Edits = ["--notes", "--notes-file", "--notes-dir", "--title", "--description-file", "--preview", "--tags", "--visibility"];
 
     internal static async Task<int> RunAsync(Publisher publisher, string[] args)
@@ -49,8 +49,7 @@ internal static class Cli
             "publish" => Edits.Concat(["--changed", "--yes", "--allow-older", "--dry-run", "--force-binary"]),
             "create" => Edits.Concat(["--yes", "--allow-older", "--dry-run"]),
             "retry" => ["--yes", "--allow-older", "--dry-run"],
-            "stage" => ["--local"],
-            "notes" or "verify" or "init" or "compare" => Array.Empty<string>(),
+            "stage" or "notes" or "verify" or "init" or "compare" => Array.Empty<string>(),
             _ => throw new ArgumentException("Unknown command. Use --help.")
         };
         for (int i = 1; i < args.Length; i++)
@@ -86,9 +85,8 @@ internal static class Cli
 
         if (command == "stage")
         {
-            bool local = Has("--local");
-            Console.WriteLine(local ? "Building and staging local sources…" : "Staging GitHub releases…");
-            await publisher.StageAsync(names, local, Console.WriteLine);
+            Console.WriteLine("Staging GitHub releases…");
+            await publisher.StageAsync(names, Console.WriteLine);
             return 0;
         }
         if (command == "compare")

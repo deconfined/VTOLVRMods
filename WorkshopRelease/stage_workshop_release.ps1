@@ -1,10 +1,7 @@
 #requires -Version 7.0
-[CmdletBinding(DefaultParameterSetName = 'Local')]
+[CmdletBinding()]
 param(
-    [Parameter(ParameterSetName = 'Local')]
-    [switch]$SkipBuild,
-    [Parameter(ParameterSetName = 'GitHub')]
-    [switch]$FromGitHub,
+    [switch]$FromGitHub = $true,
     [ValidateNotNullOrEmpty()]
     [string[]]$Mod,
     [switch]$InstallLocal,
@@ -13,6 +10,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (!$FromGitHub) { throw 'Only published GitHub releases can be staged or installed.' }
 $ReleaseRoot = $PSScriptRoot
 $SourceRoot = Split-Path -Parent $PSScriptRoot
 [string[]]$defaults = @(& (Join-Path $SourceRoot 'build/Get-Mods.ps1'))
@@ -49,25 +47,16 @@ $Mods = @(
         if ($existing -and [IO.File]::Exists((Join-Path $dest 'workshop.json'))) {
             throw "Move the legacy listing from $dest to the source mod directory before restaging."
         }
-        if ($defaults -cnotcontains $m) {
-            if (!$SkipBuild) { throw "Only catalog mods can be built or downloaded: $m." }
-            # Explicit local-only builds must be identifiable mods, not arbitrary projects.
-            Assert-ModManifest (Join-Path $SourceRoot "$m\item.json") $m
-            if ($existing -and [IO.Directory]::GetFiles($dest).Length) {
-                Assert-ModManifest (Join-Path $dest 'item.json') $m
-            }
-        }
+        if ($defaults -cnotcontains $m) { throw "Only catalog mods can be downloaded: $m." }
         $m
     }
 )
 if (-not $Mods.Count) { throw 'Select at least one mod.' }
 
-if ($FromGitHub) {
-    . (Join-Path $PSScriptRoot 'GitHubRelease.ps1')
-    $releases = Get-ModReleases
-    foreach ($m in $Mods) {
-        if (!$releases.ContainsKey($m)) { throw "No published stable release for $m in $WorkshopRepository." }
-    }
+. (Join-Path $PSScriptRoot 'GitHubRelease.ps1')
+$releases = Get-ModReleases
+foreach ($m in $Mods) {
+    if (!$releases.ContainsKey($m)) { throw "No published stable release for $m in $WorkshopRepository." }
 }
 
 # Keep each workspace on its destination volume. File/Directory.Move never
@@ -84,10 +73,6 @@ function Move-WithUndo([type]$Kind, [string]$From, [string]$To) {
 }
 
 try {
-    if (!$FromGitHub -and !$SkipBuild) {
-        & (Join-Path $SourceRoot 'Build.ps1') -Mod $Mods -Output $work | Out-Host
-        if (!$?) { throw 'The shared mod build failed.' }
-    }
     # Validate the exact bytes to be published without loading mod code.
     $summary = foreach ($m in $Mods) {
         $prepared = Join-Path $work $m
@@ -95,24 +80,8 @@ try {
         $json = Join-Path $prepared 'item.json'
         [void][IO.Directory]::CreateDirectory($prepared)
 
-        if ($FromGitHub) {
-            Write-Host "Downloading $($releases[$m].Tag)..."
-            $tag = Save-GitHubRelease -Name $m -Destination $prepared -Release $releases[$m]
-        } elseif ($SkipBuild) {
-            $src = Join-Path $SourceRoot $m
-
-            $bin = Join-Path $src 'bin\Release\net472'
-            $dllSrc = Join-Path $bin "$m.dll"
-            $jsonSrc = Join-Path $src 'item.json'
-            $pdbSrc = Join-Path $bin "$m.pdb"
-            if (-not [IO.File]::Exists($dllSrc)) { throw "Missing DLL: $dllSrc" }
-            if (-not [IO.File]::Exists($jsonSrc)) { throw "Missing item.json: $jsonSrc" }
-            [IO.File]::Copy($dllSrc, $dll)
-            [IO.File]::Copy($jsonSrc, $json)
-            if ([IO.File]::Exists($pdbSrc)) {
-                [IO.File]::Copy($pdbSrc, (Join-Path $prepared "$m.pdb"))
-            }
-        }
+        Write-Host "Downloading $($releases[$m].Tag)..."
+        $tag = Save-GitHubRelease -Name $m -Destination $prepared -Release $releases[$m]
 
         foreach ($entry in [IO.DirectoryInfo]::new($prepared).EnumerateFileSystemInfos()) {
             if ($entry -isnot [IO.FileInfo] -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
@@ -125,7 +94,7 @@ try {
         if ($assembly.Name -cne $m) {
             throw "DLL assembly name mismatch for $m (found '$($assembly.Name)')."
         }
-        if ($FromGitHub -and "v$($assembly.Version)" -cne "$tag.0") {
+        if ("v$($assembly.Version)" -cne "$tag.0") {
             throw "DLL assembly version mismatch for $m (tag '$tag', found '$($assembly.Version)')."
         }
         $stream = [IO.File]::OpenRead($dll)

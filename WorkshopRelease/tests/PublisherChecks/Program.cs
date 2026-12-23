@@ -62,6 +62,7 @@ try
     File.WriteAllText(Path.Combine(root,"ReleaseMods.json"), "[\"PublisherChecks\"]");
     File.Copy(json, sourceItem);
     using var publisher = new Publisher(root, game, sandbox.FullName);
+    Reject(() => Cli.RunAsync(publisher, ["stage", "--local", name]).GetAwaiter().GetResult(), "Unsupported option");
     var local = Inventory.Read(package, name);
     var md5 = Convert.ToHexStringLower(MD5.HashData(File.ReadAllBytes(dll)));
     Expect(JsonDocument.Parse(local.Metadata).RootElement.GetProperty("DllHash").GetString() == md5, "Steam DLL hash did not match package bytes");
@@ -334,6 +335,53 @@ try
     File.Delete(file);
     Console.WriteLine("Passed: per-mod metadata, per-field drift, one-shot sync, content isolation, identity, review guards and verified image identity");
 
+    // Exercise real package fingerprints, including symbol presence. A matching DLL alone
+    // cannot authorize a different manifest or a locally generated PDB on Steam.
+    var symbols = Path.Combine(package, name + ".pdb");
+    var releaseFiles = new Dictionary<string, string?>
+    {
+        [name + ".dll"] = "sha256:" + local.Sha256.ToLowerInvariant(),
+        ["item.json"] = "sha256:" + Inventory.Hash(json).ToLowerInvariant()
+    };
+    string PublishedPackage() => JsonSerializer.Serialize(new
+    {
+        tag_name = $"{name}/{label}", draft = false, prerelease = false,
+        assets = releaseFiles.Select(pair => new { name = pair.Key, digest = pair.Value })
+    });
+    var published = new GitHubReleases(PublishedPackage());
+    var noReleases = new GitHubReleases("");
+    noReleases.VerifyUploads([safeEdit, legacyChange]);
+    foreach (var upload in new[] { plan, forced, combinedEdit, privateDraft })
+    {
+        Reject(() => noReleases.VerifyUploads([legacyChange, upload]), "Stage from GitHub");
+        published.VerifyUploads([legacyChange, upload]);
+    }
+    Reject(() => new GitHubReleases(PublishedPackage() + "\n" + PublishedPackage()), "Ambiguous GitHub asset");
+    File.AppendAllText(dll, "same version, unpublished DLL");
+    var untrusted = Inventory.Read(package, name);
+    Expect(untrusted.Version == local.Version && untrusted.Sha256 != local.Sha256, "Invalid rebuild fixture");
+    Reject(() => published.VerifyUploads([plan, forced with { Package = untrusted }]), "staged DLL");
+    Reject(() => published.VerifyUploads([privateDraft with { Package = untrusted }]), "staged DLL");
+    File.Copy(Assembly.GetExecutingAssembly().Location, dll, true);
+    var originalManifest = File.ReadAllBytes(json);
+    File.AppendAllText(json, "\n");
+    Reject(() => published.VerifyUploads([plan with { Package = Inventory.Read(package, name) }]), "item.json");
+    Reject(() => publisher.PrepareUpload(plan, Path.Combine(sandbox.FullName, "stale")), "changed during preparation");
+    File.WriteAllBytes(json, originalManifest);
+    File.WriteAllText(symbols, "release symbols");
+    var withSymbols = plan with { Package = Inventory.Read(package, name) };
+    Reject(() => published.VerifyUploads([withSymbols]), "PDB");
+    releaseFiles[name + ".pdb"] = null;
+    Reject(() => new GitHubReleases(PublishedPackage()).VerifyUploads([plan]), "PDB");
+    releaseFiles[name + ".pdb"] = "sha256:" + Inventory.Hash(symbols);
+    var symbolRelease = new GitHubReleases(PublishedPackage());
+    symbolRelease.VerifyUploads([withSymbols]);
+    Reject(() => symbolRelease.VerifyUploads([plan]), "PDB");
+    File.AppendAllText(symbols, "development symbols");
+    Reject(() => symbolRelease.VerifyUploads([plan with { Package = Inventory.Read(package, name) }]), "PDB");
+    File.Delete(symbols);
+    Console.WriteLine("Passed: GitHub-only package verification, mixed batches, forced updates, private creation and listing-only edits");
+
     // Real managed DLLs in isolated local and staged folders. Never use the game's Mods path.
     static void WriteDll(string path, string assemblyName, int major)
     {
@@ -375,7 +423,8 @@ try
     string Asset(Package p, string? tag = null, bool draft = false, bool prerelease = false, string? otherFile = null) =>
         JsonSerializer.Serialize(new { tag_name = tag ?? $"{p.Name}/{Inventory.VersionLabel(p.Version!)}", draft, prerelease,
             assets = new[] { new { name = otherFile ?? p.Name + ".dll", digest = "sha256:" + p.Sha256.ToLowerInvariant() } } });
-    var releaseInfo = string.Join("\n", beforeSync.Where(p => p.Version != null).Select(p => Asset(p)));
+    var releaseLines = string.Join("\n", beforeSync.Where(p => p.Version != null).Select(p => Asset(p)));
+    var releaseInfo = new GitHubReleases(releaseLines);
     var backups = publisher.Backups;
     var review = LocalSync.Review(root, backups, beforeSync, releaseInfo);
     Expect(review.Changes.Select(c => c.Name).SequenceEqual([name, "Upgrade", "Newer"]) && review.Matching == 1 &&
@@ -385,8 +434,10 @@ try
         Asset(beforeSync[0], draft: true), Asset(beforeSync[0], prerelease: true), Asset(beforeSync[0], otherFile: "Other.dll"),
         Asset(beforeSync[0] with { Sha256 = new string('0', 64) }) })
     {
-        var unavailable = LocalSync.Review(root, backups, beforeSync, evidence);
-        Expect(unavailable.Changes.Count == 0 && unavailable.Skipped.Any(s => s.Contains("not verified")),
+        var unverified = new GitHubReleases(evidence);
+        Reject(() => unverified.VerifyUploads([forced]), "staged DLL");
+        var unavailable = LocalSync.Review(root, backups, beforeSync, unverified);
+        Expect(unavailable.Changes.Count == 0 && unavailable.Matching == 0 && unavailable.Skipped.Any(s => s.Contains("not verified")),
             "Unverified, unpublished or wrong-version DLL offered for sync");
         Reject(() => unavailable.Apply([name], true), "verified local");
     }
@@ -422,6 +473,7 @@ try
     Expect(Inventory.Hash(Installed(name)) == oldLocal, "A changed staged file allowed a partial sync");
     File.WriteAllBytes(Staged("Upgrade"), cleanUpgrade);
 
+    var originalUpgrade = File.ReadAllBytes(Installed("Upgrade"));
     File.AppendAllText(Installed("Upgrade"), "new local edits after review");
     var editedUpgrade = Inventory.Hash(Installed("Upgrade"));
     Reject(() => review.Apply([name, "Upgrade"], true), "installed DLL changed");
@@ -437,10 +489,12 @@ try
         Reject(() => retry.Apply([name, "Upgrade"], true), "Could not replace Upgrade.dll");
     Expect(Inventory.Hash(Installed(name)) == oldLocal && Inventory.Hash(Installed("Upgrade")) == editedUpgrade,
         "A locked DLL left a partial installation");
-    var previous = retry.Apply([name, "Upgrade"], true);
+    // Keep one authentic older release and one unreleased rebuild in the same snapshot.
+    File.WriteAllBytes(Installed("Upgrade"), originalUpgrade);
+    var previous = LocalSync.Review(root, backups, LocalCatalog(), releaseInfo).Apply([name, "Upgrade"], true);
     var previousFolder = backups.Folder(previous.Id);
     Expect(Inventory.Hash(Path.Combine(previousFolder, name + ".dll")) == oldLocal &&
-        Inventory.Hash(Path.Combine(previousFolder, "Upgrade.dll")) == editedUpgrade &&
+        Inventory.Hash(Path.Combine(previousFolder, "Upgrade.dll")) == upgrade.Before &&
         previous.Data.Files.Length == 2 && previous.Data.Reason == "Before sync", "Backups do not contain the original verified DLLs");
     Expect(Inventory.Hash(Installed(name)) == local.Sha256 && Inventory.Hash(Installed("Upgrade")) == Inventory.Hash(Staged("Upgrade")) &&
         Inventory.Hash(Installed("Newer")) == newerLocal && !Directory.Exists(Path.Combine(game, "NotInstalled")) &&
@@ -461,22 +515,32 @@ try
     Expect(otherInstall.History(warnings.Add).Count == 0, "Backups crossed installation boundaries");
     Reject(() => otherInstall.ForRestore(previous.Id), "another installation");
     Reject(() => store.ForRestore("../" + previous.Id), "identifier");
-    Directory.Move(package, parked);
-    var restore = LocalSync.ReviewRestore(root, store, previous.Id, syncNames);
-    Expect(restore.Restoring && restore.Changes.Count == 2 && restore.Changes.All(c => !c.Preselected),
-        "Restore must be manual and independent of staged releases");
-    Reject(() => restore.Apply([name], false), "explicitly approve");
-    var undo = restore.Apply([name], true);
-    Expect(Inventory.Hash(Installed(name)) == oldLocal && Inventory.Hash(Installed("Upgrade")) == Inventory.Hash(Staged("Upgrade")) &&
-        undo.Id != previous.Id && undo.Data.Reason == "Before restore" && undo.Data.Files.Single().Sha256 == local.Sha256,
+    var upgradeDir = Path.GetDirectoryName(Staged("Upgrade"))!;
+    Directory.Move(upgradeDir, parked);
+    var withoutHistory = LocalSync.ReviewRestore(root, store, previous.Id, syncNames, releaseInfo);
+    Expect(withoutHistory.Changes.Count == 0 && withoutHistory.Skipped.Count == 2,
+        "Backup integrity alone must not authorize either an unpublished DLL or one missing from GitHub");
+    Reject(() => withoutHistory.Apply([name], true), "verified local");
+    var earlier = beforeSync.Single(p => p.Name == "Upgrade") with { Version = upgrade.Installed, Sha256 = upgrade.Before };
+    var history = new GitHubReleases(releaseLines + "\n" + Asset(earlier));
+    var restore = LocalSync.ReviewRestore(root, store, previous.Id, syncNames, history);
+    Expect(restore.Restoring && restore.Changes.Single() is { Name: "Upgrade", Preselected: false } &&
+        restore.Skipped.Single().Contains(name), "Only the verified older release should be offered for manual restore");
+    Reject(() => restore.Apply([name, "Upgrade"], true), "verified local");
+    Reject(() => restore.Apply(["Upgrade"], false), "downgrade approval");
+    var undo = restore.Apply(["Upgrade"], true);
+    Expect(Inventory.Hash(Installed(name)) == local.Sha256 && Inventory.Hash(Installed("Upgrade")) == upgrade.Before &&
+        undo.Id != previous.Id && undo.Data.Reason == "Before restore" && undo.Data.Files.Single().Sha256 == upgrade.After,
         "Partial restore changed unselected files or failed to preserve its own undo snapshot");
-    LocalSync.ReviewRestore(root, store, undo.Id, syncNames).Apply([name], true);
-    Directory.Move(parked, package);
-    Expect(Inventory.Hash(Installed(name)) == local.Sha256 && keep.All(path => File.ReadAllText(path) == "local:" + Path.GetFileName(path)),
+    var restoreUndo = LocalSync.ReviewRestore(root, store, undo.Id, syncNames, history);
+    Reject(() => restoreUndo.Apply(["Upgrade"], false), "explicitly approve");
+    restoreUndo.Apply(["Upgrade"], true);
+    Directory.Move(parked, upgradeDir);
+    Expect(Inventory.Hash(Installed("Upgrade")) == upgrade.After && keep.All(path => File.ReadAllText(path) == "local:" + Path.GetFileName(path)),
         "Restoring the undo snapshot did not recover the release or modified settings");
-    File.AppendAllText(Path.Combine(previousFolder, name + ".dll"), "tampered");
-    Reject(() => restore.Apply([name], true), "backup DLL changed");
-    Reject(() => LocalSync.ReviewRestore(root, store, previous.Id, syncNames), "backup DLL does not match");
+    File.AppendAllText(Path.Combine(previousFolder, "Upgrade.dll"), "tampered");
+    Reject(() => restore.Apply(["Upgrade"], true), "backup DLL changed");
+    Reject(() => LocalSync.ReviewRestore(root, store, previous.Id, syncNames, history), "backup DLL does not match");
     File.AppendAllText(Path.Combine(previousFolder, "manifest.json"), " ");
     Reject(() => store.ForRestore(previous.Id), "manifest");
     Expect(store.History(warnings.Add).All(s => s.Id != previous.Id) && warnings.Count == 1 &&
@@ -488,6 +552,8 @@ try
     Reject(() => journal.Lock(), "locked");
     journal.Save(new Entry(reviewed, Phase.Rejected, noHash.Id, null, "Rejected"));
     var replay = Publisher.Normalize(journal.Read(name)!.Request, false);
+    Reject(() => noReleases.VerifyUploads([replay]), "Stage from GitHub");
+    published.VerifyUploads([replay]);
     Expect(replay.ForceBinary && !replay.ListingOnly && replay.Tags!.SequenceEqual(settings.Tags) && Publisher.Confirmed(replay, repaired),
         "A saved forced request lost its content scope on retry");
     journal.Save(new Entry(create,Phase.Sending,null,Inventory.Hash(preview)));

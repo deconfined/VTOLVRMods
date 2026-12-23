@@ -102,11 +102,10 @@
                     <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
                         <Button x:Name="VerifyButton" Content="Verify uploads" Click="VerifyClick" Margin="0,3,9,3"/>
                         <Button x:Name="StageButton" Content="Stage from GitHub…" Click="StageClick" Margin="0,3,9,3"/>
-                        <Button x:Name="LocalStageButton" Content="Build &amp; stage locally…" Click="StageClick" Margin="0,3,9,3"/>
                         <Button x:Name="SyncLocalButton" Content="Sync local installation…" Click="SyncLocalClick" Margin="0,3,9,3"
                                 ToolTip="Review installed DLLs that differ from staged GitHub releases. No Steam uploads."/>
                         <Button x:Name="RestoreButton" Content="Restore backup…" Click="RestoreClick" Margin="0,3,9,3"
-                                ToolTip="Restore selected DLLs from a verified local backup. No Steam upload or GitHub access."/>
+                                ToolTip="Only backup DLLs matching a published GitHub release can be restored. No Steam uploads."/>
                         <Button Content="Refresh" Click="RefreshClick" Margin="0,3"/>
                     </WrapPanel>
                 </DockPanel>
@@ -256,7 +255,7 @@
                                             <CheckBox x:Name="ForceBinaryBox" Content="Force binary update" FontWeight="SemiBold"
                                                       IsChecked="{Binding ForceBinary, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
                                             <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,0"
-                                                       Text="Select this mod and upload its staged files and DLL hash with any listing changes. Applies once."/>
+                                                       Text="Include the verified GitHub release and DLL hash with any listing changes. Applies once."/>
                                         </StackPanel>
                                         <Border Background="#F3F7FA" CornerRadius="6" Padding="9" Margin="0,12,0,0"
                                                 Visibility="{Binding HasPreview, Converter={StaticResource Show}}">

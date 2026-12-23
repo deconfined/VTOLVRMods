@@ -1,14 +1,11 @@
 using System.Diagnostics;
 using System.IO;
-using System.Text.Json;
 
 namespace WorkshopPublisher;
 
 // Review and restore use the same guarded DLL-only transaction, never the Steam queue.
 internal sealed class LocalSync
 {
-    private sealed record Asset(string name, string? digest);
-    private sealed record Release(string tag_name, bool? draft, bool? prerelease, Asset[] assets);
     internal sealed record Change(string Name, Version Installed, Version Target, string Before, string After,
         ManagedComparison Code, SourceEvidence Git, bool InstalledRelease, bool Restoring)
     {
@@ -71,53 +68,39 @@ internal sealed class LocalSync
     private string Input(string name) => snapshot == null ? Dll(root, name) :
         ReleaseSource.SourcePath(backups.Folder(snapshot.Id), Inventory.RequireName(name) + ".dll");
 
-    private static string Tag(string name, Version version) => $"{name}/{Inventory.VersionLabel(version)}";
-
     private SourceEvidence InspectGit(string name, Version target, ManagedComparison code, bool installedRelease) =>
-        SourceEvidence.Inspect(repository, name, Tag(name, target), installedRelease ? null : code.InstalledCommit);
+        SourceEvidence.Inspect(repository, name, GitHubReleases.Tag(name, target), installedRelease ? null : code.InstalledCommit);
 
-    private void Compare(string name, Version installed, Version target, string before, string after, bool installedRelease)
+    private void Compare(string name, Version installed, Version target, string before, string after, GitHubReleases releases)
     {
+        if (!releases.MatchesDll(name, target, after))
+        {
+            skipped.Add($"{GitHubReleases.Tag(name, target)}: " + (Restoring
+                ? "backup DLL not verified against GitHub. The backup is retained but cannot be installed."
+                : "staged DLL not verified. Stage from GitHub first."));
+            return;
+        }
+        if (before == after) { Matching++; return; }
+        bool installedRelease = releases.MatchesDll(name, installed, before);
         var code = ManagedComparison.Compare(Dll(Mods, name), Input(name));
         var git = InspectGit(name, target, code, installedRelease);
         changes.Add(new Change(name, installed, target, before, after, code, git, installedRelease, Restoring));
     }
 
-    internal static LocalSync Review(string root, LocalBackups backups, IReadOnlyList<Package> packages, string releases)
+    internal static LocalSync Review(string root, LocalBackups backups, IReadOnlyList<Package> packages, GitHubReleases releases)
     {
         var review = new LocalSync(root, backups);
-        var hashes = new Dictionary<(string Tag, string File), string?>();
-        foreach (var line in releases.AsSpan().EnumerateLines())
-        {
-            if (line.IsWhiteSpace()) continue;
-            var release = JsonSerializer.Deserialize<Release>(line);
-            if (release is not { draft: false, prerelease: false, assets: not null }) continue;
-            foreach (var asset in release.assets)
-                if (asset.name.EndsWith(".dll", StringComparison.Ordinal) &&
-                    !hashes.TryAdd((release.tag_name, asset.name), asset.digest))
-                    throw new InvalidDataException($"Ambiguous GitHub asset for {release.tag_name}: {asset.name}");
-        }
-        bool Published(string name, Version version, string hash) => version.Revision == 0 &&
-            hashes.TryGetValue((Tag(name, version), name + ".dll"), out var digest) &&
-            string.Equals(digest, "sha256:" + hash, StringComparison.OrdinalIgnoreCase);
-
         foreach (var p in packages)
         {
             if (p.BlockReason != null) { review.skipped.Add($"{p.Name}: {p.BlockReason}"); continue; }
             if (p.Installed == null) { review.skipped.Add($"{p.Name}: not installed locally."); continue; }
             if (p.Version == null || p.InstalledHash == null) { review.skipped.Add($"{p.Name}: not staged."); continue; }
-            if (!p.LocalMismatch) { review.Matching++; continue; }
-            if (!Published(p.Name, p.Version, p.Sha256))
-            {
-                review.skipped.Add($"{Tag(p.Name, p.Version)}: staged DLL not verified. Stage from GitHub first.");
-                continue;
-            }
-            review.Compare(p.Name, p.Installed, p.Version, p.InstalledHash, p.Sha256, Published(p.Name, p.Installed, p.InstalledHash));
+            review.Compare(p.Name, p.Installed, p.Version, p.InstalledHash, p.Sha256, releases);
         }
         return review;
     }
 
-    internal static LocalSync ReviewRestore(string root, LocalBackups backups, string id, IReadOnlyList<string> catalog)
+    internal static LocalSync ReviewRestore(string root, LocalBackups backups, string id, IReadOnlyList<string> catalog, GitHubReleases releases)
     {
         var snapshot = backups.ForRestore(id);
         var review = new LocalSync(root, backups, snapshot);
@@ -129,8 +112,7 @@ internal sealed class LocalSync
             if (LocalBackups.Inspect(review.Input(file.Name), file.Name) != file)
                 throw new InvalidDataException($"{file.Name}: backup DLL does not match the saved manifest.");
             var installed = LocalBackups.Inspect(local, file.Name);
-            if (installed == file) { review.Matching++; continue; }
-            review.Compare(file.Name, installed.Version, file.Version, installed.Sha256, file.Sha256, false);
+            review.Compare(file.Name, installed.Version, file.Version, installed.Sha256, file.Sha256, releases);
         }
         return review;
     }

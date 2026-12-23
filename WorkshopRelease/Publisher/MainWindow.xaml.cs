@@ -97,7 +97,7 @@ public partial class MainWindow : Window
     {
         SetCatalogReady(false);
         var catalog = await Task.Run(() => publisher.ScanAsync(offline, initialize: !offline));
-        var account = offline ? "VTOL VR   /   Offline · local releases only" : $"VTOL VR   /   Steam: {catalog.Account}";
+        var account = offline ? "VTOL VR   /   Offline · staged files" : $"VTOL VR   /   Steam: {catalog.Account}";
         var focus = (Projects.SelectedItem as ProjectRow)?.Package.Name;
         var previous = rows;
         rows = catalog.Packages.Select(package => new ProjectRow(package, offline, UpdateSelection,
@@ -214,7 +214,6 @@ public partial class MainWindow : Window
     private void StageClick(object sender, RoutedEventArgs e)
     {
         StageOptions.Children.Clear();
-        bool local = sender == LocalStageButton;
         foreach (var name in publisher.ReleaseNames)
         {
             var option = new CheckBox
@@ -226,16 +225,16 @@ public partial class MainWindow : Window
             option.Unchecked += ApprovalChanged;
             StageOptions.Children.Add(option);
         }
-        OpenSheet(local ? "Build and stage local sources" : "Stage GitHub releases",
-            $"This replaces the selected packages under {publisher.Root}. Source listings are separate. It does not publish to Steam.",
-            null, local ? "Build and stage" : "Replace and stage", _ =>
+        OpenSheet("Stage GitHub releases",
+            $"Download the latest stable releases and verify their checksums before replacing the selected packages under {publisher.Root}. No game files or Steam listings will change.",
+            null, "Replace and stage", _ =>
             {
                 var names = StageOptions.Children.OfType<CheckBox>().Where(box => box.IsChecked == true)
                     .Select(box => (string)box.Content).ToArray();
-                return RunAsync(local ? "Building and staging local sources…" : "Staging GitHub releases…", async () =>
+                return RunAsync("Staging GitHub releases…", async () =>
                 {
                     SetCatalogReady(false);
-                    await Task.Run(() => publisher.StageAsync(names, local, Log));
+                    await publisher.StageAsync(names, Log);
                     Log("Staging complete. Refreshing projects…");
                     await RefreshAsync();
                 }, writes: true);
@@ -274,12 +273,12 @@ public partial class MainWindow : Window
                 StageOptions.Children.Add(option);
             }
             Log($"{history.Count} local backups found.");
-            OpenSheet("Restore backup", $"Choose a snapshot to review. Times are local.\n{backups.Root}",
+            OpenSheet("Restore backup", $"Choose a snapshot to review. Only DLLs verified against GitHub can be restored. Times are local.\n{backups.Root}",
                 null, "Review backup", _ =>
                 {
                     var snapshot = (LocalBackups.Snapshot)StageOptions.Children.OfType<RadioButton>().Single(b => b.IsChecked == true).Tag;
-                    return RunAsync("Verifying saved DLLs…", async () =>
-                        ReviewLocalChanges(await Task.Run(() => publisher.ReviewRestore(snapshot.Id))));
+                    return RunAsync("Verifying backup DLLs against GitHub…", async () =>
+                        ReviewLocalChanges(await Task.Run(() => publisher.ReviewRestoreAsync(snapshot.Id))));
                 });
         });
     }
@@ -289,7 +288,7 @@ public partial class MainWindow : Window
         string title = review.Restoring ? "Restore local DLLs" : "Sync local installation";
         Log($"Local DLLs: {review.Changes.Count} different, {review.Matching} matching, {review.Skipped.Count} skipped.");
         string intro = $"{review.Mods}\nAlready matching: {review.Matching}. Review unchecked entries before selecting them. " +
-            "Publisher backs up selected DLLs first. Settings and Steam listings are untouched. Keep VTOL VR closed.";
+            "Publisher backs up selected DLLs first. Only GitHub release DLLs can be restored. Settings and Steam listings are untouched. Keep VTOL VR closed.";
         if (review.Changes.Count == 0)
         {
             OpenSheet(title, intro, "No verified replacements available.\n\n" + string.Join("\n", review.Skipped));
@@ -388,7 +387,7 @@ public partial class MainWindow : Window
             {
                 if (request.ForceBinary)
                     text.AppendLine($"Force binary update · replace Workshop files and write DllHash: {package.Md5}");
-                text.AppendLine($"Staged: {row.Staged}   /   Installed: {package.Installed?.ToString() ?? "—"}");
+                text.AppendLine($"Verified GitHub release: {row.Staged}   /   Installed: {package.Installed?.ToString() ?? "—"}");
                 if (package.IsOlder) text.AppendLine("WARNING: This release is older than your installed build.");
             }
             if (row.HasNotice) text.AppendLine(row.Notice);
@@ -460,7 +459,7 @@ public partial class MainWindow : Window
         await RunAsync("Rechecking failed updates…", async () =>
         {
             await RefreshAsync();
-            // A timed-out update may have succeeded. Skip changed targets and replaced local builds.
+            // A timed-out update may have succeeded. Skip changed targets and replaced packages.
             var eligible = rows.Where(row => row.CanUpdate && failed.TryGetValue(row.Package.Name, out var original)
                 && row.Package.State == original.Package.State && row.Package.SameRevision(original.Package)).ToArray();
             foreach (var row in eligible)

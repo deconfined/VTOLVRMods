@@ -14,4 +14,6 @@ When the user requests this workflow, carry it through GitHub release verificati
 
 **Listing-only changes:** Commit and push the source mod's `workshop.json` or thumbnail without a version bump, tag, GitHub release or binary restage. Publisher reads these files directly. Documentation-only changes also need no mod release.
 
+**GitHub builds only.** Use local mod builds for development checks, never for staging, local installation, backup restore or Workshop uploads. Use the published GitHub release and verify the asset checksums. If verification fails, stop rather than substituting a local build. Listing-only edits do not replace mod files.
+
 **Staging is not installation or Steam publication.** Do not install into the game, create Steam listings or submit Workshop updates unless the user explicitly requests that action. Keep private build references, generated packages and local backups out of commits.

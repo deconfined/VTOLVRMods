@@ -5,7 +5,40 @@ $sandbox = Join-Path ([IO.Path]::GetTempPath()) ('Workshop tests ' + [IO.Path]::
 $release = Join-Path $sandbox 'WorkshopRelease'
 $local = Join-Path $sandbox 'Mods'
 $stage = Join-Path $release 'stage_workshop_release.ps1'
-$options = @{ SkipBuild = $true; InstallLocal = $true; LocalModsDir = $local }
+$options = @{ InstallLocal = $true; LocalModsDir = $local }
+$feedRoot = Join-Path $sandbox 'Published assets'
+$feedFault = ''
+
+# Offline transport for the release API and downloads. The real release selector,
+# checksum checks, assembly validation and two-destination transaction all run.
+function gh {
+    if ($args[0] -ceq 'api' -and $args[1] -ceq 'repos/deconfined/VTOLVRMods/releases?per_page=100') {
+        if ($feedFault -eq 'offline') { throw 'Release inventory unavailable' }
+        foreach ($folder in [IO.DirectoryInfo]::new($feedRoot).GetDirectories()) {
+            $assets = foreach ($file in $folder.GetFiles()) {
+                @{ name = $file.Name; size = $file.Length; digest = "sha256:$((Get-FileHash -LiteralPath $file.FullName).Hash)" }
+            }
+            $version = if ($feedFault -eq 'wrong-version') { '1.2.4' } else { '1.2.3' }
+            @{ tag_name = "$($folder.Name)/v$version"; draft = $false; prerelease = $feedFault -eq 'prerelease'
+               assets = @($assets) } | ConvertTo-Json -Compress -Depth 4
+        }
+        return
+    }
+    if ($args[0] -cne 'release' -or $args[1] -cne 'download' -or $args[3] -cne '--repo' -or
+        $args[4] -cne 'deconfined/VTOLVRMods' -or $args[5] -cne '--dir') { throw "Unexpected gh command: $args" }
+    $modName = $args[2].Split('/')[0]
+    for ($i = 7; $i -lt $args.Count; $i += 2) {
+        if ($args[$i] -cne '--pattern') { throw "Unexpected download arguments: $args" }
+        $asset = $args[$i + 1]
+        $destination = Join-Path $args[6] $asset
+        [IO.File]::Copy((Join-Path $feedRoot "$modName\$asset"), $destination)
+        if ($feedFault -eq 'corrupt' -and $asset -ceq "$modName.dll") {
+            $bytes = [IO.File]::ReadAllBytes($destination)
+            $bytes[-1] = $bytes[-1] -bxor 1
+            [IO.File]::WriteAllBytes($destination, $bytes)
+        }
+    }
+}
 
 function Get-FixtureHash([string]$Path) {
     $sha256 = [Security.Cryptography.SHA256]::Create()
@@ -45,6 +78,7 @@ function Assert-FailedStage([string]$Case, [string]$ExpectedError) {
 try {
     [void][IO.Directory]::CreateDirectory($release)
     Copy-Item -LiteralPath (Join-Path $toolRoot 'stage_workshop_release.ps1') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $toolRoot 'GitHubRelease.ps1') -Destination $release
     [void][IO.Directory]::CreateDirectory((Join-Path $sandbox 'build'))
     Copy-Item -LiteralPath (Join-Path $toolRoot '../build/Get-Mods.ps1') -Destination (Join-Path $sandbox 'build')
     $manifest = Join-Path $release 'ReleaseMods.json'
@@ -56,20 +90,24 @@ try {
     # No game, installed mods, NuGet restore or real release products are needed.
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
     $source = Join-Path $sandbox 'Fixture.cs'
-    [IO.File]::WriteAllText($source, '[assembly: System.Reflection.AssemblyVersion("1.2.3.4")] public class Fixture {}')
+    [IO.File]::WriteAllText($source, '[assembly: System.Reflection.AssemblyVersion("1.2.3.0")] public class Fixture {}')
     foreach ($m in ($mods + $optional)) {
         $src = Join-Path $sandbox $m
         $bin = Join-Path $src 'bin\Release\net472'
         [void][IO.Directory]::CreateDirectory($bin)
-        $dll = Join-Path $bin "$m.dll"
-        & $compiler /nologo /target:library /debug:pdbonly "/out:$dll" $source
-        if ($LASTEXITCODE -ne 0) { throw "Could not compile $m." }
         $metadata = @{ Title = $m; MetaData = @{ DllName = "$m.dll" } } | ConvertTo-Json
         [IO.File]::WriteAllText((Join-Path $src 'item.json'), $metadata)
-
         [IO.File]::WriteAllText((Join-Path $src 'workshop.json'), "{`"Title`":`"$m listing`"}")
         [IO.File]::WriteAllText((Join-Path $src 'thumbnail.jpg'), "art for $m")
         if ($m -eq $optional) { continue }
+        $published = [IO.Directory]::CreateDirectory((Join-Path $feedRoot $m)).FullName
+        $dll = Join-Path $published "$m.dll"
+        & $compiler /nologo /target:library /debug:pdbonly "/out:$dll" $source
+        if ($LASTEXITCODE -ne 0) { throw "Could not compile $m." }
+        [IO.File]::WriteAllText((Join-Path $published 'item.json'), $metadata + "`n")
+        $development = Join-Path $bin "$m.dll"
+        [IO.File]::Copy($dll, $development)
+        [IO.File]::AppendAllText($development, 'same version, different local build')
         $old = Join-Path $release $m
         [void][IO.Directory]::CreateDirectory($old)
         [IO.File]::WriteAllText((Join-Path $old 'obsolete.txt'), 'previous release')
@@ -78,17 +116,32 @@ try {
         [IO.File]::WriteAllText((Join-Path $settings 'user.ini'), "personal settings for $m")
     }
     $last = $mods[-1]
-    $lastBin = Join-Path $sandbox "$last\bin\Release\net472"
+    $lastBin = Join-Path $feedRoot $last
     $lastDll = Join-Path $lastBin "$last.dll"
-    $lastJson = Join-Path $sandbox "$last\item.json"
+    $lastJson = Join-Path $lastBin 'item.json'
     [IO.File]::Delete((Join-Path $lastBin "$last.pdb"))
 
+    $options.SkipBuild = $true
+    Assert-FailedStage 'Local bin staging is not available' 'SkipBuild'
+    $options.Remove('SkipBuild')
+    $options.FromGitHub = $false
+    Assert-FailedStage 'GitHub verification cannot be disabled' 'Only published GitHub releases'
+    $options.Remove('FromGitHub')
+    $feedFault = 'offline'
+    Assert-FailedStage 'No local fallback if GitHub is offline' 'Release inventory unavailable'
+    $feedFault = 'prerelease'
+    Assert-FailedStage 'No stable release' 'No published stable release'
+    $feedFault = 'wrong-version'
+    Assert-FailedStage 'Tag and DLL version differ' 'assembly version mismatch'
+    $feedFault = 'corrupt'
+    Assert-FailedStage 'Same-size download corruption stops installation' 'SHA-256 mismatch'
+    $feedFault = ''
     & $stage @options
     foreach ($m in $mods) {
         $src = Join-Path $sandbox $m
-        $bin = Join-Path $src 'bin\Release\net472'
-        $files = @((Join-Path $bin "$m.dll"), (Join-Path $src 'item.json'))
-        if ($m -ne $last) { $files += Join-Path $bin "$m.pdb" }
+        $published = Join-Path $feedRoot $m
+        $files = @((Join-Path $published "$m.dll"), (Join-Path $published 'item.json'))
+        if ($m -ne $last) { $files += Join-Path $published "$m.pdb" }
         foreach ($path in $files) {
             $expected = Get-FixtureHash $path
             foreach ($root in @($release, $local)) {
@@ -109,7 +162,7 @@ try {
             throw "Local settings overwritten for $m."
         }
         # A second staging run must have observably different payloads to undo.
-        [IO.File]::AppendAllText((Join-Path $src 'item.json'), "`r`n")
+        [IO.File]::AppendAllText((Join-Path $published 'item.json'), "`r`n")
     }
     Write-Host "Passed: clean $($mods.Count)-mod release and non-destructive local installation"
 
@@ -121,24 +174,25 @@ try {
     [IO.File]::Delete($legacy)
     $selected = $mods[1]
     $other = $mods[2]
+    $fresh = $mods[0]
     $oldHash = Get-FixtureHash (Join-Path $release "$other\item.json")
-    & $stage @options -Mod "$optional, $selected"
+    foreach ($root in @($release, $local)) { [IO.Directory]::Delete((Join-Path $root $fresh), $true) }
+    & $stage @options -FromGitHub -Mod "$fresh, $selected"
     foreach ($root in @($release, $local)) {
-        foreach ($m in @($optional, $selected)) {
-            if ((Get-FixtureHash (Join-Path $root "$m\item.json")) -ne (Get-FixtureHash (Join-Path $sandbox "$m\item.json"))) {
+        foreach ($m in @($fresh, $selected)) {
+            if ((Get-FixtureHash (Join-Path $root "$m\item.json")) -ne (Get-FixtureHash (Join-Path $feedRoot "$m\item.json"))) {
                 throw "Selected manifest not staged: $m."
             }
         }
         if ((Get-FixtureHash (Join-Path $root "$other\item.json")) -ne $oldHash) { throw "Unselected mod changed in $root." }
+        $actual = @(Get-ChildItem -LiteralPath (Join-Path $root $fresh) -Force)
+        if ($actual.Count -ne 3 -or "$fresh.dll" -notin $actual.Name -or "$fresh.pdb" -notin $actual.Name -or 'item.json' -notin $actual.Name) {
+            throw "New staged and local folders must contain package files only."
+        }
     }
-    $actual = @(Get-ChildItem -LiteralPath $optionalDest -Force)
-    if ($actual.Count -ne 3 -or "$optional.dll" -notin $actual.Name -or "$optional.pdb" -notin $actual.Name -or
-        (Test-Path -LiteralPath (Join-Path $local "$optional\workshop.json"))) {
-        throw "New staged and local folders must contain package files only."
-    }
-    & $stage @options -Mod @($other, $optional)
+    & $stage @options -Mod @($other, $fresh)
     if ((Get-FixtureHash (Join-Path $release "$other\item.json")) -eq $oldHash) { throw 'Array selection not staged.' }
-    Write-Host 'Passed: explicit optional mod, comma-separated and array subsets'
+    Write-Host 'Passed: fresh install, comma-separated and array subsets'
 
     foreach ($bad in @('..\outside', 'A/B', 'C:drive', 'CON', 'NUL.foo', 'tests', 'Publisher', '_WorkshopCopy', 'Mod*', '')) {
         $options.Mod = "$selected,$bad"
@@ -147,31 +201,29 @@ try {
     $options.Mod = @($selected, $selected.ToLowerInvariant())
     Assert-FailedStage 'Duplicate selection' 'Duplicate mod name'
     $options.Mod = 'Unknown'
-    Assert-FailedStage 'Missing optional mod manifest' 'Missing item.json'
+    Assert-FailedStage 'Unknown mod' 'Only catalog mods'
     $options.Mod = $optional
-    $optionalJson = Join-Path $sandbox "$optional\item.json"
-    [IO.File]::WriteAllText($optionalJson, '{"MetaData":{"DllName":"Wrong.dll"}}')
-    Assert-FailedStage 'Incorrect optional mod manifest' 'DllName mismatch'
-    [IO.File]::Copy((Join-Path $optionalDest 'item.json'), $optionalJson, $true)
-    $project = Join-Path $optionalDest "$optional.csproj"
+    Assert-FailedStage 'Non-catalog local project' 'Only catalog mods'
+    $options.Mod = $selected
+    $project = Join-Path $release "$selected\$selected.csproj"
     [IO.File]::WriteAllText($project, '<Project />')
     Assert-FailedStage 'Project protected from replacement' 'Refusing to replace'
     [IO.File]::Delete($project)
     $options.Remove('Mod')
 
     [IO.File]::Move($lastJson, "$lastJson.saved")
-    Assert-FailedStage 'Missing final item.json' 'Missing item.json'
+    Assert-FailedStage 'Missing final item.json' "Expected $last.dll and item.json"
     [IO.File]::WriteAllText($lastJson, '{"MetaData":{"DllName":"Wrong.dll"}}')
     Assert-FailedStage 'Incorrect final DllName' 'DllName mismatch'
     [IO.File]::Delete($lastJson)
     [IO.File]::Move("$lastJson.saved", $lastJson)
 
     [IO.File]::Move($lastDll, "$lastDll.saved")
-    Assert-FailedStage 'Missing final DLL' 'Missing DLL'
+    Assert-FailedStage 'Missing final DLL' "Expected $last.dll and item.json"
     [IO.File]::WriteAllText($lastDll, 'not a managed assembly')
     Assert-FailedStage 'Corrupt final DLL'
     $first = $mods[0]
-    [IO.File]::Copy((Join-Path $sandbox "$first\bin\Release\net472\$first.dll"), $lastDll, $true)
+    [IO.File]::Copy((Join-Path $feedRoot "$first\$first.dll"), $lastDll, $true)
     Assert-FailedStage 'Renamed foreign DLL' 'assembly name mismatch'
     [IO.File]::Delete($lastDll)
     [IO.File]::Move("$lastDll.saved", $lastDll)

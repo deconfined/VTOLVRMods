@@ -45,21 +45,23 @@ dotnet publish .\WorkshopRelease\Publisher\WorkshopPublisher.csproj -c Release
 .\WorkshopRelease\WorkshopPublisher.exe
 ```
 
-Sign in to Steam as the item owner. **Stage from GitHub** uses the highest stable numeric version of each selected mod, verifies the published checksums and checks DLL names and versions. This requires `gh` signed in. **Build & stage locally** runs the same build and regression scripts against local sources. Staging replaces only the selected deployment folders after validation. Neither staging mode submits an upload.
+Sign in to Steam as the item owner and authenticate GitHub CLI (`gh auth login`). **Stage from GitHub** downloads the highest stable version of each selected mod and verifies the published checksums, DLL names and versions before replacing the selected staging folders. It never builds mods, installs them or uploads to Steam. Use `Build.ps1` for development checks only.
+
+Publisher verifies the staged DLL, `item.json` and symbols against the exact GitHub release before reviewing or submitting Workshop files. A matching version alone isn't enough. If verification fails, use **Stage from GitHub**; neither **Force binary update** nor downgrade approval bypasses this check. Listing-only edits can still update text, tags or artwork without uploading files from the package.
 
 - The source directory owns `workshop.json`, `thumbnail.jpg` or `thumbnail.png`, and `ChangeNotes/`. **Save metadata** saves those listing fields locally. **Refresh** compares them with Steam. The local listing wins, including visibility. Don't retarget `WorkshopId` to another mod. A null `Thumbnail` preserves the current Steam image. An image must be under 1 MiB.
 - **Select changed** includes both package and listing changes. **Dry run** checks the batch; **Review updates** shows exactly what will be sent. Only final approval submits it. A listing-only update leaves the DLL and loader settings alone. An **Unverified** legacy DLL hash requires explicit selection for a binary update.
 - To repair a missing Steam DLL hash while changing tags or other listing fields, open the existing mod and check **Force binary update**. This selects the mod and includes the staged package, loader hash and listing edits in one upload. **Dry run** shows the version and hash before approval. Deselecting the mod or refreshing resets the override. It is never saved in `workshop.json`.
 - **Sync local installation** is separate from Steam uploads. Close VTOL VR. Publisher verifies staged DLLs against their exact GitHub release tags and skips identical or missing installs. Expand an entry to see the managed-code comparison, embedded resources, Git history, build identity and SHA-256 hashes. A matching version number alone is not evidence of equivalence.
 - Only equivalent rebuilds and upgrades from a known release are preselected when the source checks are clear. Differences, unknown provenance, missing Git history, unreleased work and downgrades require manual review and approval. Git checks cover the mod and shared build inputs, not unrelated mods. A source warning does not necessarily mean the installed DLL contains those changes. Static comparison cannot prove identical in-game behavior.
-- **Sync selected** replaces only existing local DLLs. Settings, manifests, symbols and source files are untouched. Publisher first verifies a timestamped backup under `%LOCALAPPDATA%\VTOLVRMods\WorkshopPublisher\Backups`. **Restore backup** lets you choose a snapshot and individual DLLs, even without Steam or GitHub. Restore also saves the current DLLs first, so you can undo it. Keep backups you may need; they are not automatically pruned.
+- **Sync selected** replaces only existing local DLLs. Settings, manifests, symbols and source files are untouched. Publisher first verifies a timestamped backup under `%LOCALAPPDATA%\VTOLVRMods\WorkshopPublisher\Backups`. **Restore backup** checks each selected DLL against its own GitHub release before offering it for restore. Unpublished builds are kept in the backup but cannot be installed by Publisher. Restore also backs up the current DLLs. Backups are not automatically pruned.
 - Use **Create private** for new items. Check multiple mods and choose **Review uploads** to create them together. Verify each private listing, set Required Items on Steam, then change `Visibility` in the source file when ready. Commit the assigned Workshop ID and saved metadata. Keep change notes plain; BBCode belongs in descriptions.
 - A batch isn't atomic. Use **Verify uploads** before retrying uncertain submissions. `retry` is for confirmed rejections. Keep the account-specific receipts under `%LOCALAPPDATA%\VTOLVRMods\WorkshopPublisher` to avoid duplicate listings.
 
 ```powershell
 cd WorkshopRelease
 .\WorkshopPublisher.exe stage                         # All stable GitHub releases
-.\WorkshopPublisher.exe stage --local AIM260JATM      # Local build, tests and staging
+.\WorkshopPublisher.exe stage AIM260JATM              # One stable GitHub release
 .\WorkshopPublisher.exe status
 .\WorkshopPublisher.exe compare                       # Read-only local vs. release comparison
 .\WorkshopPublisher.exe publish --changed --dry-run
@@ -70,4 +72,4 @@ cd WorkshopRelease
 
 Use `--help` for overrides, `--offline` inspection and unattended approval. Non-default Steam paths can be set with `VTOL_UPLOADER_DIR` and `VTOL_MODS_DIR`. The publisher uses Steam's active session, not stored credentials.
 
-For local flight testing, use `.\stage_workshop_release.ps1 -Mod F16RealismMod -InstallLocal` from `WorkshopRelease`. Add `-FromGitHub` for published packages. `-SkipBuild` instead uses existing `bin\Release\net472` builds. Back up local configuration, avoid loading a Workshop subscription and a local copy of the same mod simultaneously, and test each release before making it public. For manual uploads, use only the staged mod folder, never the source folder or its parent.
+For a new local installation, close VTOL VR and run `.\stage_workshop_release.ps1 -Mod F16RealismMod -InstallLocal` from `WorkshopRelease`. This downloads and verifies the GitHub release before installing it. Use **Sync local installation** to review changes to existing installs. Avoid loading a Workshop subscription and a local copy of the same mod simultaneously.

@@ -56,10 +56,10 @@ internal sealed class ReleaseSource
         return folder;
     }
 
-    public async Task StageAsync(IReadOnlyList<string> names, bool local, Action<string> log)
+    public async Task StageAsync(IReadOnlyList<string> names, Action<string> log)
     {
-        string[] args = ["-NoProfile", "-NonInteractive", "-File", Path.Combine(root, "stage_workshop_release.ps1")];
-        if (!local) args = [.. args, "-FromGitHub"];
+        // Specify the source explicitly: an older checkout's script defaults to building locally.
+        string[] args = ["-NoProfile", "-NonInteractive", "-File", Path.Combine(root, "stage_workshop_release.ps1"), "-FromGitHub"];
         if (names.Count != 0)
         {
             ValidateSelection(names);
@@ -74,10 +74,21 @@ internal sealed class ReleaseSource
 
     // One paginated inventory for the batch. Keep all stable versions so a staged
     // release is checked against its own tag, not a newer build of the same mod.
-    internal Task<string> ReleaseAssetsAsync() => RunAsync("gh",
-        ["api", $"{Releases}?per_page=100", "--paginate", "--jq",
-            ".[] | {tag_name, draft, prerelease, assets: [.assets[] | {name, digest}]} | @json"],
-        TimeSpan.FromMinutes(1));
+    internal async Task<GitHubReleases> ReleaseAssetsAsync()
+    {
+        try
+        {
+            var inventory = await RunAsync("gh",
+                ["api", $"{Releases}?per_page=100", "--paginate", "--jq",
+                    ".[] | {tag_name, draft, prerelease, assets: [.assets[] | {name, digest}]} | @json"],
+                TimeSpan.FromMinutes(1));
+            return new GitHubReleases(inventory);
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException or TimeoutException or JsonException)
+        {
+            throw new InvalidOperationException($"Cannot verify GitHub releases. Check your connection and gh auth status. {ex.Message}", ex);
+        }
+    }
 
     public async Task<string> NotesAsync(Package package)
     {
@@ -104,7 +115,7 @@ internal sealed class ReleaseSource
         }
         catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException or TimeoutException or JsonException)
         {
-            return tag; // GitHub is optional when publishing an already staged package.
+            return tag; // A missing note never substitutes for release verification.
         }
     }
 
