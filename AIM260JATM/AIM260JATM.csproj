@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <VtolModules>UnityEngine.ImageConversionModule;UnityEngine.PhysicsModule;UnityEngine.ParticleSystemModule;UnityEngine.AudioModule</VtolModules>
     <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
   </PropertyGroup>

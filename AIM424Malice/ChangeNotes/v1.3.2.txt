@@ -1,0 +1,5 @@
+v1.3.2 — Build information and verification
+
+- Migrated to the unified VTOL VR Mods build pipeline.
+- Added embedded build information for version tracking, troubleshooting and release verification.
+- No intended gameplay or functionality changes.
