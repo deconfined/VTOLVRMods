@@ -31,7 +31,7 @@ internal sealed record Package(string Name, string Title, string Description, Ve
 internal sealed record Request(Package Package, string Notes, bool Create = false,
     string? Title = null, string? Description = null, string? Preview = null,
     string? Visibility = null, string[]? Tags = null, ulong? Reservation = null, string? PreviewHash = null,
-    bool ApplyMetadata = true, bool ListingOnly = false, string? PreviewId = null)
+    bool ApplyMetadata = true, bool ListingOnly = false, string? PreviewId = null, bool ForceBinary = false)
 {
     internal Request WithMetadata()
     {

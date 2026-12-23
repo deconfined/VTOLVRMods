@@ -49,6 +49,7 @@ Sign in to Steam as the item owner. **Stage from GitHub** uses the highest stabl
 
 - The source directory owns `workshop.json`, `thumbnail.jpg` or `thumbnail.png`, and `ChangeNotes/`. **Save metadata** saves those listing fields locally. **Refresh** compares them with Steam. The local listing wins, including visibility. Don't retarget `WorkshopId` to another mod. A null `Thumbnail` preserves the current Steam image. An image must be under 1 MiB.
 - **Select changed** includes both package and listing changes. **Dry run** checks the batch; **Review updates** shows exactly what will be sent. Only final approval submits it. A listing-only update leaves the DLL and loader settings alone. An **Unverified** legacy DLL hash requires explicit selection for a binary update.
+- To repair a missing Steam DLL hash while changing tags or other listing fields, open the existing mod and check **Force binary update**. This selects the mod and includes the staged package, loader hash and listing edits in one upload. **Dry run** shows the version and hash before approval. Deselecting the mod or refreshing resets the override. It is never saved in `workshop.json`.
 - **Sync local installation** is separate from Steam uploads. Close VTOL VR. Publisher verifies staged DLLs against their exact GitHub release tags and skips identical or missing installs. Expand an entry to see the managed-code comparison, embedded resources, Git history, build identity and SHA-256 hashes. A matching version number alone is not evidence of equivalence.
 - Only equivalent rebuilds and upgrades from a known release are preselected when the source checks are clear. Differences, unknown provenance, missing Git history, unreleased work and downgrades require manual review and approval. Git checks cover the mod and shared build inputs, not unrelated mods. A source warning does not necessarily mean the installed DLL contains those changes. Static comparison cannot prove identical in-game behavior.
 - **Sync selected** replaces only existing local DLLs. Settings, manifests, symbols and source files are untouched. Publisher first verifies a timestamped backup under `%LOCALAPPDATA%\VTOLVRMods\WorkshopPublisher\Backups`. **Restore backup** lets you choose a snapshot and individual DLLs, even without Steam or GitHub. Restore also saves the current DLLs first, so you can undo it. Keep backups you may need; they are not automatically pruned.
@@ -62,6 +63,7 @@ cd WorkshopRelease
 .\WorkshopPublisher.exe status
 .\WorkshopPublisher.exe compare                       # Read-only local vs. release comparison
 .\WorkshopPublisher.exe publish --changed --dry-run
+.\WorkshopPublisher.exe publish AGM89SeaskimFix --force-binary --dry-run
 .\WorkshopPublisher.exe create AIM260JATM AIM424Malice --dry-run
 .\WorkshopPublisher.exe verify
 ```

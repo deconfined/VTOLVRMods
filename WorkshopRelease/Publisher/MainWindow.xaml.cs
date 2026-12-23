@@ -13,7 +13,7 @@ public partial class MainWindow : Window
     private readonly Publisher publisher;
     private readonly bool offline;
     private readonly StringBuilder activity = new();
-    private readonly Dictionary<string, Package> failed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Request> failed = new(StringComparer.OrdinalIgnoreCase);
     private ProjectRow[] rows = [];
     private bool catalogReady;
     private bool writing;
@@ -136,11 +136,13 @@ public partial class MainWindow : Window
     private void UpdateSelection()
     {
         int count = rows.Count(row => row.Included);
-        int older = rows.Count(row => row.Included && row.Package.IsOlder && !row.Package.ListingChangeOnly);
+        int older = rows.Count(row => row.Included && row.Package.IsOlder && !row.ListingOnly);
+        int forced = rows.Count(row => row.ForceBinary);
         int creates = rows.Count(row => row.Included && row.IsNew);
         string selection = creates == 0 ? UpdateCount(count) : creates == count ? PrivateCount(creates)
             : $"{UpdateCount(count - creates)} + {PrivateCount(creates)}";
-        SelectionSummary.Text = $"{selection} selected" + (older == 0 ? "" : $"   ·   {older} older than installed");
+        SelectionSummary.Text = $"{selection} selected" + (forced == 0 ? "" : $"   ·   Force binary: {forced}") +
+            (older == 0 ? "" : $"   ·   {older} older than installed");
         SingleCreate.Visibility = count == 0 && Inspector.DataContext is ProjectRow { IsNew: true } ? Visibility.Visible : Visibility.Collapsed;
         ReviewButton.Content = creates == 0 ? "Review updates…" : "Review uploads…";
         DryRunButton.IsEnabled = ReviewButton.IsEnabled = Clear.IsEnabled = catalogReady && count > 0;
@@ -384,6 +386,8 @@ public partial class MainWindow : Window
             if (request.ListingOnly) text.AppendLine("Listing only · no files or loader settings will be replaced.");
             else
             {
+                if (request.ForceBinary)
+                    text.AppendLine($"Force binary update · replace Workshop files and write DllHash: {package.Md5}");
                 text.AppendLine($"Staged: {row.Staged}   /   Installed: {package.Installed?.ToString() ?? "—"}");
                 if (package.IsOlder) text.AppendLine("WARNING: This release is older than your installed build.");
             }
@@ -420,7 +424,7 @@ public partial class MainWindow : Window
         foreach (var receipt in receipts.Where(result => !result.Verified))
         {
             var request = requests.First(r => r.Package.Name == receipt.Name);
-            if (!request.Create) failed[receipt.Name] = request.Package;
+            if (!request.Create) failed[receipt.Name] = request;
         }
         string summary = $"{receipts.Count(r => r.Verified)} of {requests.Length} verified.";
         if (failed.Count > 0) summary += " Retry failed will scan again before review.";
@@ -458,8 +462,12 @@ public partial class MainWindow : Window
             await RefreshAsync();
             // A timed-out update may have succeeded. Skip changed targets and replaced local builds.
             var eligible = rows.Where(row => row.CanUpdate && failed.TryGetValue(row.Package.Name, out var original)
-                && row.Package.State == original.State && row.Package.SameRevision(original)).ToArray();
-            foreach (var row in eligible) row.Included = true;
+                && row.Package.State == original.Package.State && row.Package.SameRevision(original.Package)).ToArray();
+            foreach (var row in eligible)
+            {
+                row.ForceBinary = failed[row.Package.Name].ForceBinary;
+                row.Included = true;
+            }
             Log($"{eligible.Length} of {failed.Count} failed updates remain eligible for retry.");
             if (eligible.Length > 0) await PrepareAsync(eligible, dryRun: false);
         });

@@ -44,13 +44,13 @@ internal sealed class Publisher : IDisposable
         return LocalSync.ReviewRestore(Root, Backups, id, ReleaseNames);
     }
 
-    public async Task<string> NotesAsync(Package package)
-    {
-        if (package.Version == null) return "";
-        if (package.ListingChangeOnly)
-            return $"Updated Workshop listing: {package.Changes.ToString().ToLowerInvariant()}.";
-        return await releases.NotesAsync(package);
-    }
+    internal static string ListingNotes(Package package) =>
+        $"Updated Workshop listing: {package.Changes.ToString().ToLowerInvariant()}.";
+
+    public Task<string> NotesAsync(Package package, bool forceBinary = false) =>
+        package.ListingChangeOnly && !forceBinary
+            ? Task.FromResult(ListingNotes(package))
+            : releases.NotesAsync(package);
 
     public async Task<Catalog> ScanAsync(bool offline, bool initialize = false)
     {
@@ -144,11 +144,13 @@ internal sealed class Publisher : IDisposable
         var p = request.Package;
         if (request.Create ? p.State != State.New || p.Listing != null : !p.CanUpdate || p.Listing == null)
             throw new InvalidOperationException($"{p.Name}: {p.BlockReason ?? (request.Create ? "Already on Steam; use publish." : "No matched listing. Use create explicitly for a new mod.")}");
+        if (request.ForceBinary && request.Create)
+            throw new ArgumentException("Force binary update applies only to existing Workshop items.");
         request = request.WithMetadata();
         bool edits = request.Title != null || request.Description != null || request.Preview != null ||
             request.Visibility != null || request.Tags != null;
-        bool listingOnly = !request.Create && edits && p.ContentState is State.Unverified or State.Current;
-        if (p.ListingChangeOnly && !edits)
+        bool listingOnly = !request.Create && !request.ForceBinary && edits && p.ContentState is State.Unverified or State.Current;
+        if (!request.ForceBinary && p.ListingChangeOnly && !edits)
             throw new InvalidOperationException($"{p.Name}: no listing changes selected. Refresh or deselect this item.");
         if (!listingOnly && p.IsOlder && !allowOlder) throw new InvalidOperationException($"{p.Name}: {p.Warning} Stage a newer release or explicitly allow older builds.");
         string? visibility = request.Visibility;
@@ -199,6 +201,7 @@ internal sealed class Publisher : IDisposable
         if (r.Visibility != null) fields.Add("visibility: " + r.Visibility);
         string scope = r.ListingOnly ? "listing only · keep files" :
             $"{Inventory.VersionLabel(r.Package.Version!)}  sha256:{r.Package.Sha256[..12]}";
+        if (r.ForceBinary) scope = $"Force binary update · {scope} · DllHash: {r.Package.Md5}";
         return $"{target}  {r.Package.Name}  {scope}" +
             (fields.Count == 0 ? "  ·  keep listing" : "  ·  " + string.Join("; ", fields));
     }

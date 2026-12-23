@@ -150,10 +150,7 @@ internal static class Inventory
         string? warning = p.Warning;
         if (content != State.Current) warning = (Difference(live, p) + " " + warning).TrimEnd();
         if (changes != ListingFields.None)
-        {
-            string scope = content == State.Changed ? "Also updating" : "Listing only";
-            warning = ($"{scope} from workshop.json: {changes}. " + warning).TrimEnd();
-        }
+            warning = ($"Pending workshop.json fields: {changes}. " + warning).TrimEnd();
         return p with
         {
             Listing = live, Metadata = next.ToJsonString(), State = changes != ListingFields.None ? State.Changed : content,
@@ -167,7 +164,7 @@ internal static class Inventory
     internal static string Difference(Listing item, Package package)
     {
         var metadata = Decode(item);
-        if (!HasHash(metadata)) return "No valid DLL hash on Steam. Select changed will not replace the installed content.";
+        if (!HasHash(metadata)) return "No valid DLL hash on Steam. A binary upload will write the staged DLL hash.";
         if (!Names.Equals(metadata!.DllHash, package.Md5)) return "Staged DLL hash differs from Steam.";
         return "The DLL hash matches, but the loader settings differ.";
     }

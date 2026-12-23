@@ -18,6 +18,8 @@ internal static class Cli
         WorkshopPublisher.exe notes MOD               Print staged version notes from ChangeNotes or its GitHub tag
         WorkshopPublisher.exe publish --changed       Sync changed packages and workshop.json for existing items
         WorkshopPublisher.exe publish MOD [MOD ...]   Explicit updates (including current DLLs)
+        WorkshopPublisher.exe publish MOD --force-binary
+                                                      Upload staged files and loader hash with any listing edits
         WorkshopPublisher.exe create MOD [MOD ...]    New private items; use saved descriptions, thumbnails and tags
         WorkshopPublisher.exe verify [MOD ...]        Check receipts or compare staged DLLs with Steam
         WorkshopPublisher.exe retry [MOD ...]         Only confirmed rejections, not uncertain submissions
@@ -33,7 +35,7 @@ internal static class Cli
         Use the Steam Workshop page for Required Items. No Steam passwords or API keys needed.
         """;
 
-    private static readonly string[] Switches = ["--offline", "--local", "--json", "--changed", "--yes", "--dry-run", "--allow-older"];
+    private static readonly string[] Switches = ["--offline", "--local", "--json", "--changed", "--yes", "--dry-run", "--allow-older", "--force-binary"];
     private static readonly string[] Edits = ["--notes", "--notes-file", "--notes-dir", "--title", "--description-file", "--preview", "--tags", "--visibility"];
 
     internal static async Task<int> RunAsync(Publisher publisher, string[] args)
@@ -44,7 +46,7 @@ internal static class Cli
         IEnumerable<string> allowed = command switch
         {
             "status" => new[] { "--offline", "--json" },
-            "publish" => Edits.Concat(["--changed", "--yes", "--allow-older", "--dry-run"]),
+            "publish" => Edits.Concat(["--changed", "--yes", "--allow-older", "--dry-run", "--force-binary"]),
             "create" => Edits.Concat(["--yes", "--allow-older", "--dry-run"]),
             "retry" => ["--yes", "--allow-older", "--dry-run"],
             "stage" => ["--local"],
@@ -70,6 +72,8 @@ internal static class Cli
         if (names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Count)
             throw new ArgumentException("Name each mod only once.");
         if (command == "publish" && changed == (names.Count > 0)) throw new ArgumentException("Choose --changed or one or more mod names.");
+        bool forceBinary = Has("--force-binary");
+        if (forceBinary && names.Count != 1) throw new ArgumentException("--force-binary requires one explicit mod name, not --changed or a batch.");
         if (command == "create" && names.Count == 0) throw new ArgumentException("create requires at least one explicit mod name.");
         if (command == "notes" && names.Count != 1) throw new ArgumentException("notes requires one mod name.");
         if (command is "status" or "init" or "compare" && names.Count != 0) throw new ArgumentException($"{command} operates on all projects.");
@@ -126,10 +130,11 @@ internal static class Cli
             requests = await Task.WhenAll(targets.Select(async p =>
             {
                 string? notesFile = Option("--notes-dir") is string dir ? Path.Combine(dir, p.Name + ".txt") : Option("--notes-file");
-                string notes = Option("--notes") ?? (notesFile != null ? await File.ReadAllTextAsync(notesFile) : await publisher.NotesAsync(p));
+                string notes = Option("--notes") ?? (notesFile != null ? await File.ReadAllTextAsync(notesFile) : await publisher.NotesAsync(p, forceBinary));
                 string? description = Option("--description-file") is string file ? await File.ReadAllTextAsync(file) : null;
                 string[]? tags = Option("--tags")?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-                return new Request(p, notes, command == "create", Option("--title"), description, Option("--preview"), Option("--visibility"), tags);
+                return new Request(p, notes, command == "create", Option("--title"), description, Option("--preview"), Option("--visibility"), tags,
+                    ForceBinary: forceBinary);
             }));
         }
         if (requests.Count == 0)

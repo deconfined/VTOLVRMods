@@ -15,10 +15,13 @@ internal sealed class ProjectRow : INotifyPropertyChanged
     }
 
     private readonly Action selectionChanged;
+    private Publisher? notesSource;
     private Task? notesLoad;
-    private bool notesEdited;
     private bool included;
-    private string notes = "";
+    private bool forceBinary;
+    private string? editedNotes;
+    private string releaseNotes = "";
+    private string releaseHint = "Loading notes for the staged version…";
     private string? preview;
     private string description = "";
 
@@ -39,22 +42,43 @@ internal sealed class ProjectRow : INotifyPropertyChanged
 
     public bool Included
     {
-        get => included;
+        get => included || ForceBinary;
         set
         {
-            if (!Editable || included == value) return;
+            if (!Editable || Included == value) return;
             included = value;
+            if (!value && ForceBinary) { ForceBinary = false; return; }
             Changed();
             selectionChanged();
         }
     }
 
+    // An explicit override belongs to the current selection, never to workshop.json.
+    // Removing the override restores the previous selection and automatic note.
+    public bool ForceBinary
+    {
+        get => forceBinary;
+        set
+        {
+            if (!CanUpdate || forceBinary == value) return;
+            forceBinary = value;
+            Changed();
+            Changed(nameof(Included));
+            Changed(nameof(Notes));
+            Changed(nameof(NotesHint));
+            if (notesSource != null) _ = LoadNotesAsync(notesSource);
+            selectionChanged();
+        }
+    }
+
+    public bool ListingOnly => Package.ListingChangeOnly && !ForceBinary;
     public string Notes
     {
-        get => notes;
-        set { notesEdited = true; notes = value; }
+        get => editedNotes ?? (ListingOnly ? Publisher.ListingNotes(Package) : releaseNotes);
+        set { editedNotes = value; Changed(nameof(NotesHint)); }
     }
-    public string NotesHint { get; private set; } = "Loading notes for the staged version…";
+    public string NotesHint => editedNotes != null ? "Using your edited notes." :
+        ListingOnly ? "Listing only. Staged files will not be uploaded." : releaseHint;
     public string Title { get; set; }
     public string Description
     {
@@ -134,11 +158,7 @@ internal sealed class ProjectRow : INotifyPropertyChanged
         // Keep local edits on a refresh, but don't apply them to a different release or listing.
         if (!Editable || previous == null || package.Fingerprint != previous.Package.Fingerprint ||
             item?.Id != previous.Package.Listing?.Id || IsNew != previous.IsNew) return;
-        if (previous.notesEdited)
-        {
-            Notes = previous.Notes;
-            NotesHint = "Using your edited notes.";
-        }
+        editedNotes = previous.editedNotes;
         if (item?.Updated != previous.Package.Listing?.Updated || package.Source != previous.Package.Source) return;
         var old = previous.Package;
         if (previous.Title != (previous.UsesFile ? old.Title : old.Listing?.Title)) Title = previous.Title;
@@ -174,24 +194,24 @@ internal sealed class ProjectRow : INotifyPropertyChanged
         Changed(nameof(HasPreview));
     }
 
-    public Task LoadNotesAsync(Publisher publisher) =>
-        !Editable || notesEdited ? Task.CompletedTask : notesLoad ??= FetchNotesAsync(publisher);
+    public Task LoadNotesAsync(Publisher publisher)
+    {
+        notesSource = publisher;
+        return !Editable || ListingOnly || editedNotes != null ? Task.CompletedTask : notesLoad ??= FetchNotesAsync(publisher);
+    }
 
     private async Task FetchNotesAsync(Publisher publisher)
     {
         try
         {
-            var text = await Task.Run(() => publisher.NotesAsync(Package));
-            if (!notesEdited)
-            {
-                notes = ChangeNotes.Plain(text);
-                Changed(nameof(Notes));
-            }
-            NotesHint = "Review the notes before publishing.";
+            // A late release lookup must not overwrite a manual edit or a switch back to listing only.
+            releaseNotes = ChangeNotes.Plain(await Task.Run(() => publisher.NotesAsync(Package, forceBinary: true)));
+            if (!ListingOnly && editedNotes == null) Changed(nameof(Notes));
+            releaseHint = "Review the notes before publishing.";
         }
         catch (Exception ex)
         {
-            NotesHint = $"Enter notes manually. Could not load release notes: {ex.Message}";
+            releaseHint = $"Enter notes manually. Could not load release notes: {ex.Message}";
         }
         Changed(nameof(NotesHint));
     }
@@ -215,7 +235,7 @@ internal sealed class ProjectRow : INotifyPropertyChanged
             Description: WorkshopMetadata.SameText(Description, item.Description) ? null : Description,
             Preview: sameImage ? null : preview,
             Visibility: Visibility == item.Visibility ? null : Visibility,
-            Tags: WorkshopMetadata.SameTags(tags, item.Tags) ? null : tags, ApplyMetadata: false);
+            Tags: WorkshopMetadata.SameTags(tags, item.Tags) ? null : tags, ApplyMetadata: false, ForceBinary: ForceBinary);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

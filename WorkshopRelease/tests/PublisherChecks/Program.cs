@@ -234,6 +234,50 @@ try
     Expect(legacy.State == State.Changed && legacyChange.ListingOnly &&
         Publisher.Confirmed(legacyChange, saved with { Metadata=unknown.Listing.Metadata }),
         "A listing edit should never publish unverified or older binaries");
+    // A missing loader hash plus a tag change used to permit only a page edit.
+    var noHash = saved with { Metadata = saved.Metadata.Replace($"\"{md5}\"", "null"), Tags = ["Vehicle", "Weapon", "Host Enforced"] };
+    var repair = Match(noHash);
+    var repairRow = new ProjectRow(repair, false, () => {}, null);
+    await repairRow.LoadNotesAsync(publisher);
+    var listingNote = repairRow.Notes;
+    var safeEdit = Publisher.Normalize(repairRow.BuildRequest(), false);
+    Expect(repair.ContentState == State.Unverified && safeEdit.ListingOnly && !safeEdit.ForceBinary &&
+        safeEdit.Tags!.SequenceEqual(settings.Tags) && listingNote.Contains("tags"), "Automatic selection must not replace an unverified DLL");
+    repairRow.ForceBinary = true;
+    await repairRow.LoadNotesAsync(publisher);
+    var forced = Publisher.Normalize(repairRow.BuildRequest(), false);
+    var forcedCli = Publisher.Normalize(new Request(repair, await publisher.NotesAsync(repair, true), ForceBinary: true), false);
+    Expect(repairRow.Included && forced.ForceBinary && !forced.ListingOnly && forced.Notes == $"{label}\n\n- Staged version" &&
+        forced.Notes == forcedCli.Notes && Publisher.Describe(forced) == Publisher.Describe(forcedCli) &&
+        Publisher.Describe(forced).Contains(md5) && forced.Tags!.SequenceEqual(settings.Tags) && forced.Description == null &&
+        forced.Title == null && forced.Preview == null && forced.Visibility == null,
+        "The full release, only the pending tag changes, and release notes must be reviewed together");
+    var reviewed = Publisher.Normalize(forced, false);
+    var repaired = saved with { Updated = saved.Updated.AddSeconds(5) };
+    Expect(!reviewed.ListingOnly && Publisher.Confirmed(reviewed, repaired) &&
+        !Publisher.Confirmed(reviewed, repaired with { Metadata = noHash.Metadata }) &&
+        !Publisher.Confirmed(reviewed, repaired with { Tags = noHash.Tags }),
+        "Readback must require both a repaired DLL hash and the requested tags");
+    var forcedPayload = Path.Combine(sandbox.FullName, "repair");
+    publisher.PrepareUpload(reviewed, forcedPayload);
+    Expect(Inventory.Read(forcedPayload, name).Fingerprint == repair.Fingerprint, "Forced update omitted or changed the staged package");
+    Reject(() => Publisher.Normalize(reviewed with { Package = repair with { Installed = new Version(99, 0) } }, false), "older");
+    Reject(() => Publisher.Normalize(create with { ForceBinary = true }, false), "existing Workshop items");
+    Reject(() => Publisher.Normalize(reviewed with { Package = Match(noHash, noHash with { Id = 11 }) }, false), "Multiple listings");
+    var currentForced = Publisher.Normalize(new Request(synced, "Refresh", Tags: ["Weapon"], ForceBinary: true), false);
+    Expect(!currentForced.ListingOnly && currentForced.Tags!.Single() == "Weapon", "A current hash prevented explicit full replacement");
+    repairRow.ForceBinary = false;
+    Expect(!repairRow.Included && repairRow.Notes == listingNote && Publisher.Normalize(repairRow.BuildRequest(), false).ListingOnly,
+        "Turning off a forced update did not restore the default scope and note");
+    repairRow.Included = true;
+    repairRow.Notes = "Pilot's edit";
+    repairRow.ForceBinary = true;
+    var freshRow = new ProjectRow(repair, false, () => {}, repairRow);
+    Expect(repairRow.Notes == "Pilot's edit" && !freshRow.ForceBinary && !freshRow.Included && freshRow.Notes == repairRow.Notes,
+        "A forced selection survived a refresh or lost manual notes");
+    repairRow.Included = false;
+    Expect(!repairRow.ForceBinary && !repairRow.Included && repairRow.Notes == "Pilot's edit", "Clearing selection retained a forced upload");
+    Console.WriteLine("Passed: explicit DLL hash repair with listing edits, notes, payload, approvals and readback");
     var combined = Match(saved with { Metadata = outdated.Metadata, Title = "Old title", Description = "Old text" });
     var combinedEdit = Publisher.Normalize(new Request(combined, "New build", Title:"Override"), false);
     Expect(!combinedEdit.ListingOnly && combinedEdit.Title == "Override" && combinedEdit.Description == settings.Description &&
@@ -442,6 +486,10 @@ try
     var journal = new PublishingJournal(sandbox.FullName, 44);
     using var gate = journal.Lock();
     Reject(() => journal.Lock(), "locked");
+    journal.Save(new Entry(reviewed, Phase.Rejected, noHash.Id, null, "Rejected"));
+    var replay = Publisher.Normalize(journal.Read(name)!.Request, false);
+    Expect(replay.ForceBinary && !replay.ListingOnly && replay.Tags!.SequenceEqual(settings.Tags) && Publisher.Confirmed(replay, repaired),
+        "A saved forced request lost its content scope on retry");
     journal.Save(new Entry(create,Phase.Sending,null,Inventory.Hash(preview)));
     journal.Save(new Entry(create,Phase.Rejected,42,Inventory.Hash(preview),"Steam rejected the update"));
     var failed = journal.Read(name)!;
