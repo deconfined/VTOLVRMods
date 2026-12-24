@@ -699,7 +699,7 @@ namespace F16RealismMod
                 }
                 if (collHud == null) return;
 
-                hudEwText = HudColumn.Create(collHud, "ViperShieldHudIndicator", HudColumn.EwY);
+                hudEwText = HudColumn.CreateEw(collHud);
                 hudEwRoot = hudEwText.gameObject;
             }
             catch (Exception ex)

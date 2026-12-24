@@ -1,0 +1,4 @@
+- The HUD and JHMCS now show the same label beside the selected target. The first line shows the source letter and compass bearing. The second shows slant range to one decimal place in your selected units.
+- The label switches sides as you turn your head, keeping the target symbol closer to the center of your view. The separate target line is gone. EW status stays below the weapon count.
+- Bearing-only reports and home-on-jam cues show no range. The jammer bearing clears when the signal drops.
+- Seeing a unit through the canopy no longer creates or refreshes a TSD track. Radar, Viper Shield, Sniper XR, Legion Pod and Link 16 reports still count.

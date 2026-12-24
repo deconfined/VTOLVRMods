@@ -1,0 +1,4 @@
+- The HUD and HMCS now show the same label beside the selected target instead of a separate line above the airspeed dial. The first line shows the source letter and compass bearing. The second shows slant range to one decimal place in your selected units.
+- The label switches sides as you turn your head so the target symbol stays closer to the center of your view. All native RWR symbols remain visible.
+- Bearing-only reports and home-on-jam cues show no range. The jammer bearing clears when the signal drops.
+- Seeing a unit through the canopy no longer creates or refreshes a TSD track. The TSD still accepts APG-77 air and surface radar, ALR-94 and Link 16 reports.

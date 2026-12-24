@@ -199,7 +199,7 @@ namespace TacticalDisplay
             detail[3].text = altitudeKft + "K";
             detail[4].text = "M" + mach.ToString("0.0", CultureInfo.InvariantCulture);
             detail[5].text = source;
-            detail[5].color = source == "IRST" || source == "VIS" ? Passive :
+            detail[5].color = source == "IRST" || source == "EO" ? Passive :
                 source == "L16" ? MfdTable.Cyan :
                 source == "RWR" || source == "DRWR" || source == "ALR94" || source == "ESM" ? MfdTable.Amber : MfdTable.Green;
         }

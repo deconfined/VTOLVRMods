@@ -30,7 +30,8 @@ namespace TacticalDisplay
             switch (src)
             {
                 case TacticalSituationController.DataSources.Radar: return "AESA";
-                case TacticalSituationController.DataSources.Optical: return "VIS";
+                // A previously measured optical fix can coast after the pod drops lock.
+                case TacticalSituationController.DataSources.Optical: return "EO";
                 case TacticalSituationController.DataSources.RWRTriangulated: return "DRWR";
                 case TacticalSituationController.DataSources.RWR: return "RWR";
                 case TacticalSituationController.DataSources.GPS: return "GPS";
@@ -189,8 +190,7 @@ namespace TacticalDisplay
             return ScopeLogic.FormatSourceTag(info.bestSource, active, optical, passive, info.isLocalSensor);
         }
 
-        private static string AirSuffix(string source) =>
-            source == "IRST" ? "I" : source == "L16" ? "L" : source == "VIS" ? "V" : "";
+        private static string AirSuffix(string source) => source == "IRST" ? "I" : source == "L16" ? "L" : "";
         private static string TrackFallback(TacticalSituationController.TSActorTargetInfo info) => info.actor.actorName;
         private static string GpsLabel() => "GPS-S";
         private bool CanSendGps(TacticalSituationController.TSActorTargetInfo info) =>
@@ -228,8 +228,8 @@ namespace TacticalDisplay
                 icon.rectTransform.sizeDelta = new Vector2(13f, 13f);
                 icon.rectTransform.localScale = Vector3.one * 4.18f;
                 icon.sprite = diamondSprite;
-                icon.material = hudSource.material;
-                icon.color = hudSource.color;
+                icon.material = hudTag.material;
+                icon.color = hudTag.color;
                 icon.raycastTarget = false;
             }
             hudCueRoot.name = "F16_JhmcsTsdCue";

@@ -9,24 +9,37 @@ namespace TacticalDisplay
 {
     internal static class HudColumn
     {
-        // Align with the right edge of the weapon count. The Raptor has only
-        // the gap between its ammo and speed rows; the Viper also has an EW row.
-#if RAPTOR
-        internal const float RightEdge = -228f;
-        internal const float TargetY = 110f;
-#else
+#if !RAPTOR
         internal const float RightEdge = -259f;
         internal const float EwY = 148f;
-        internal const float TargetY = 119f;
-#endif
         internal const int FontSize = 22;
         internal const float RowHeight = 26f;
         internal const float Width = 216f;
-        internal const float TagY = -54f;
-        internal const float HojTagY = -72f;
-        internal const int TagSize = 20;
 
-        internal static Text Create(Transform hud, string name, float y)
+        internal static Text CreateEw(Transform hud)
+        {
+            var label = Create(hud, "ViperShieldHudIndicator", Width, RowHeight, FontSize);
+            label.rectTransform.pivot = new Vector2(1f, .5f);
+            label.rectTransform.anchoredPosition = new Vector2(RightEdge, EwY);
+            label.alignment = TextAnchor.MiddleRight;
+            return label;
+        }
+#endif
+        internal const int TagSize = 20;
+        internal const float TagWidth = 144f;
+        internal const float TagHeight = 52f;
+
+        internal static Text CreateTag(Transform hud) => Create(hud, "TargetSourceTag", TagWidth, TagHeight, TagSize);
+
+        // The HOJ ring and the number on the right of a radar diamond both
+        // extend about 52 HUD units from the center. Other marks fit within 32.
+        internal static float TagOffset(HudDesignation kind, bool right)
+        {
+            float gap = kind == HudDesignation.Hoj || (kind == HudDesignation.Radar && right) ? 64f : 42f;
+            return right ? gap : -gap;
+        }
+
+        private static Text Create(Transform hud, string name, float width, float height, int fontSize)
         {
             var source = hud.Find("WeaponInfo/AmmoCount")?.GetComponent<Text>() ?? hud.GetComponentInChildren<Text>(true);
             var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
@@ -35,14 +48,11 @@ namespace TacticalDisplay
             var label = go.GetComponent<Text>();
             var rt = label.rectTransform;
             rt.SetParent(hud, false);
-            rt.pivot = new Vector2(1f, .5f);
-            rt.anchoredPosition = new Vector2(RightEdge, y);
-            rt.sizeDelta = new Vector2(Width, RowHeight);
+            rt.sizeDelta = new Vector2(width, height);
             label.font = source ? source.font : MfdUi.FindCockpitFont(hud);
             label.material = source?.material;
             label.color = source ? source.color : Color.green;
-            label.fontSize = FontSize;
-            label.alignment = TextAnchor.MiddleRight;
+            label.fontSize = fontSize;
             label.supportRichText = false;
             label.horizontalOverflow = HorizontalWrapMode.Overflow;
             label.verticalOverflow = VerticalWrapMode.Overflow;
@@ -59,8 +69,9 @@ namespace TacticalDisplay
         private HUDRadarTrackIcon[] hudTracks;
         private CollimatedHUDUI collHudUi;
         private HUDMaskToggler hudMask;
-        private Text hudSource, hudTag, nativeHojLabel;
+        private Text hudTag, nativeHojLabel;
         private bool replacedHojLabel;
+        private bool tagOnRight = true;
 
         private void BindTargetHud(Transform local)
         {
@@ -72,11 +83,7 @@ namespace TacticalDisplay
             if (!collHudUi) return;
             hudMask = collHudUi.GetComponentInParent<HUDMaskToggler>(true);
             var hud = collHudUi.transform;
-            hudSource = HudColumn.Create(hud, "TargetSource", HudColumn.TargetY);
-            hudTag = HudColumn.Create(hud, "TargetSourceTag", 0f);
-            hudTag.alignment = TextAnchor.MiddleCenter;
-            hudTag.rectTransform.pivot = new Vector2(.5f, .5f);
-            hudTag.fontSize = HudColumn.TagSize;
+            hudTag = HudColumn.CreateTag(hud);
             if (radarUI && radarUI.hudHojIcon)
                 nativeHojLabel = radarUI.hudHojIcon.Find("hojText")?.GetComponent<Text>();
             BindSelectionMarker(hud);
@@ -119,7 +126,7 @@ namespace TacticalDisplay
         // happen with the scope closed, including during a same-frame retag.
         private void LateUpdate()
         {
-            if (!hudSource) return;
+            if (!hudTag) return;
             if (!initialized || shutdown || !myActor || !myActor.alive || !tsc || !hudRadarLock ||
                 !collHudUi || !collHudUi.isActiveAndEnabled || (radarUI && radarUI.isRemoteUI))
             {
@@ -141,7 +148,6 @@ namespace TacticalDisplay
             {
                 case HudDesignation.Radar:
                     hudReading.SetTrack("AESA", ScopeLogic.IsSurface(radarActor), position - myActor.position, units, Source.Radar, 1f);
-                    ShowTargetHud(marker, position - VRHead.position, false);
                     break;
                 case HudDesignation.Selection:
                     bool friendly = selected.actor.team == myActor.team;
@@ -160,40 +166,43 @@ namespace TacticalDisplay
                     float confidence = selected.bestSource == Source.RWRTriangulated ? selected.confidence : 0f;
                     hudReading.SetTrack(source, ScopeLogic.IsSurface(selected.actor), fix - myActor.position, units,
                         selected.bestSource, confidence);
-                    ShowTargetHud(marker, position - VRHead.position, false);
                     break;
                 case HudDesignation.Hoj:
                     var direction = antenna.hojDirection;
                     hudReading.SetHoj(ReceiverReady, antenna.avgHojSignal, direction);
-                    ShowTargetHud(radarUI ? radarUI.hudHojIcon : null, direction, true);
+                    marker = radarUI ? radarUI.hudHojIcon : null;
                     break;
             }
+            ShowTargetHud(marker, kind);
         }
 
-        private void ShowTargetHud(Transform marker, Vector3 direction, bool hoj)
+        private void ShowTargetHud(Transform marker, HudDesignation kind)
         {
-            if (hudReading.Row == null) { ClearTargetHud(); return; }
-            hudSource.text = hudReading.Row;
-            if (!hudSource.gameObject.activeSelf) hudSource.gameObject.SetActive(true);
+            if (!marker || hudReading.Tag == null) { ClearTargetHud(); return; }
 
-            bool show = marker && hudMask && ScopeLogic.IsTargetOffHudBoresight(direction,
-                hudRadarLock.transform.forward, hudMask.isMasked, hudRadarLock.maxMaskedAngle);
-            if (show)
+            // Use the displayed marker (which may be clamped), not aircraft
+            // boresight or world bearing. The pilot can turn or roll their head.
+            Quaternion view = VRHead.rotation;
+            bool right = ScopeLogic.LabelOnRight(marker.position - VRHead.position, view * Vector3.right, tagOnRight);
+            var rt = hudTag.rectTransform;
+            if (rt.parent != marker || tagOnRight != right)
             {
-                // Parenting lets the native marker own collimation, blinking and
-                // visibility regardless of the two components' LateUpdate order.
-                var rt = hudTag.rectTransform;
-                if (rt.parent != marker)
-                {
-                    rt.SetParent(marker, false);
-                    float scale = 1f / marker.localScale.x;
-                    rt.localScale = Vector3.one * scale;
-                    rt.anchoredPosition = new Vector2(0f, (hoj ? HudColumn.HojTagY : HudColumn.TagY) * scale);
-                }
-                hudTag.text = hudReading.Tag;
+                rt.SetParent(marker, false);
+                rt.localScale = Vector3.one / marker.localScale.x;
+                rt.pivot = new Vector2(right ? 0f : 1f, .5f);
+                hudTag.alignment = right ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
+                tagOnRight = right;
             }
-            if (hudTag.gameObject.activeSelf != show) hudTag.gameObject.SetActive(show);
-            ReplaceHojLabel(hoj && show);
+
+            // Only the text moves. Keep its near edge beside the symbol, level
+            // in the pilot's view, and inherit the native marker's visibility.
+            Vector3 up = marker.InverseTransformDirection(view * Vector3.up);
+            Quaternion roll = Quaternion.LookRotation(Vector3.forward, up);
+            rt.localRotation = roll;
+            rt.anchoredPosition = roll * Vector3.right * (HudColumn.TagOffset(kind, right) * rt.localScale.x);
+            hudTag.text = hudReading.Tag;
+            if (!hudTag.gameObject.activeSelf) hudTag.gameObject.SetActive(true);
+            ReplaceHojLabel(kind == HudDesignation.Hoj);
         }
 
         private void ReplaceHojLabel(bool replace)
@@ -207,7 +216,6 @@ namespace TacticalDisplay
         private void ClearTargetHud()
         {
             hudReading.Clear();
-            if (hudSource && hudSource.gameObject.activeSelf) hudSource.gameObject.SetActive(false);
             if (hudTag && hudTag.gameObject.activeSelf) hudTag.gameObject.SetActive(false);
             ReplaceHojLabel(false);
             HideSelectionMarker();
@@ -219,7 +227,6 @@ namespace TacticalDisplay
         {
             ClearTargetHud();
             if (hudTag) Destroy(hudTag.gameObject);
-            if (hudSource) Destroy(hudSource.gameObject);
         }
     }
 }

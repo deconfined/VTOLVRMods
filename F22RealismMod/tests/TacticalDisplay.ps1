@@ -14,8 +14,8 @@ $last = $columns[-1]
 $width = $last.GetType().GetField('Right',$instance).GetValue($last) - $last.GetType().GetField('Left',$instance).GetValue($last)
 $size = $rows.GetField('DetailSize',$static).GetRawConstantValue()
 
-# A local APG-77 return supersedes a link-only track. Optical on this aircraft
-# is a visual report, never evidence of a fitted Legion Pod or Sniper pod.
+# A local APG-77 return supersedes a link-only track. A shared optical
+# observation is still Link 16, not a sensor fitted to this aircraft.
 foreach ($case in @(
     @('RWR', $true, $false, $false, 'APG77'),
     @('Radar', $false, $false, $false, 'L16'),
@@ -23,7 +23,7 @@ foreach ($case in @(
     @('Radar', $false, $false, $true, 'L16'),
     @('RWRTriangulated', $false, $true, $true, 'ALR94'),
     @('RWR', $false, $true, $false, 'ESM'),
-    @('Optical', $false, $true, $false, 'VIS'),
+    @('Optical', $false, $false, $false, 'L16'),
     @('Optical', $true, $true, $false, 'APG77')
 )) {
     $feed = [Enum]::Parse([TacticalSituationController+DataSources], $case[0])

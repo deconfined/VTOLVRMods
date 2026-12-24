@@ -22,7 +22,7 @@ namespace TacticalDisplay
             {
                 case Source.RWRTriangulated: return "ALR94";
                 case Source.RWR: return "ESM";
-                case Source.Optical: return "VIS";
+                case Source.Optical: return "EO";
                 case Source.GPS: return "GPS";
                 default: return "FUS";
             }
@@ -160,7 +160,6 @@ namespace TacticalDisplay
             {
                 case "ALR94": case "ESM": return "E";
                 case "L16": return "L";
-                case "VIS": return "V";
                 default: return "";
             }
         }

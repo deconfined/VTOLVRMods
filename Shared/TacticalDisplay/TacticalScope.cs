@@ -33,6 +33,31 @@ namespace TacticalDisplay
         ClearTarget = 2
     }
 
+    // Only these three native producers use the short overload: visual spotting,
+    // locked TGP and known allies. The timestamped sensor path (including Legion
+    // Pod and SAR), remote reports and datalink ingestion are deliberately untouched.
+    [HarmonyPatch(typeof(TacticalSituationController), "RegisterActor", new Type[] {
+        typeof(Actor), typeof(Vector3), typeof(Vector3), typeof(TacticalSituationController.DataSources),
+        typeof(TargetIdentity), typeof(bool), typeof(float), typeof(float), typeof(bool) })]
+    internal static class TsdNativeReportPatch
+    {
+        private static bool Prefix(TacticalSituationController __instance, Actor a,
+            TacticalSituationController.DataSources source, bool localSensor)
+        {
+            var ui = __instance.radarUI;
+            if (!ui || ui.isRemoteUI || !RadarPatch.IsRegisteredRadarUI(ui)) return true;
+
+            var pod = __instance.opticalTargeter;
+            Actor locked = pod && pod.powered && pod.locked ? pod.lockedActor : null;
+            return Accept(source, localSensor, a, locked);
+        }
+
+        internal static bool Accept(TacticalSituationController.DataSources source, bool localSensor,
+            Actor reported, Actor locked) =>
+            !localSensor || source != TacticalSituationController.DataSources.Optical ||
+            (!ReferenceEquals(locked, null) && ReferenceEquals(locked, reported));
+    }
+
     internal static partial class ScopeLogic
     {
         internal static bool HasActiveOwnRadarTrack(MFDRadarUI ui, Actor target)
@@ -1039,7 +1064,7 @@ namespace TacticalDisplay
                     else if (isAir)
                     {
                         slot.Icon.sprite = chevronSprite;
-                        slot.Icon.color = source == "IRST" || source == "VIS"
+                        slot.Icon.color = source == "IRST" || source == "EO"
                             ? TsdReadout.Passive
                             : new Color(1.0f, 0.28f, 0.22f, 1.0f);
                     }

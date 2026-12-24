@@ -403,13 +403,12 @@ Assert-True ($threatY + $podOffset + $rowHeight / 2 -lt 0) 'No-pod threat rows o
 
 $column = $mod.GetType('TacticalDisplay.HudColumn', $true)
 $ewY = $column.GetField('EwY', $staticFlags).GetRawConstantValue()
-$targetY = $column.GetField('TargetY', $staticFlags).GetRawConstantValue()
 $height = $column.GetField('RowHeight', $staticFlags).GetRawConstantValue()
 $fontSize = $column.GetField('FontSize', $staticFlags).GetRawConstantValue()
 $width = $column.GetField('Width', $staticFlags).GetRawConstantValue()
 $longEw = $fmtHudEw.Invoke($null, @('BOTH', 'SA-123456', 4))
 Assert-True ($fontSize * 1.17 -le $height -and $longEw.Length * $fontSize * 0.61 -lt $width) 'Full EW indication must fit one HUD row'
-Assert-True ($ewY + $height/2 -lt 162 -and $ewY - $targetY -gt $height -and $targetY - $height/2 -gt 98.2) 'EW and target rows must clear native ammo and speed plus each other'
+Assert-True ($ewY + $height/2 -lt 162 -and $ewY - $height/2 -gt 98.2) 'EW row must clear native ammo and speed'
 Write-Host 'F16 EW, POD and HUD label clearance passed.'
 
 $podType = $mod.GetType('F16RealismMod.ViperPodControl', $true)

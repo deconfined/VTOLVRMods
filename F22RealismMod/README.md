@@ -27,9 +27,11 @@ Open **HOME → T3 TSD** on any of the four main displays. The fused page uses t
 | R4 DESIG, R5 CLR | Cycle visible hostiles or clear the current designation. |
 | B2 GPS-S, B3 filter, B4 DECL | Send a valid surface or slow-target fix, select ALL / AIR / GND, or declutter the scope. GPS- means no usable fix. |
 
-**APG77** and **SAR** mark local radar fixes. **ALR94** is a triangulated passive fix, **ESM** a passive report, **VIS** a visual report and **L16** a shared track. Air labels use E, V or L for these non-radar sources.
+**APG77** and **SAR** mark local radar fixes. **ALR94** is a triangulated passive fix, **ESM** a passive report and **L16** a shared track. Air labels use E or L for those non-radar sources. Seeing a unit out of the cockpit does not create or refresh a TSD track. A sensor or Link 16 must report it.
 
-**HUD / HMCS:** Below the weapon count, the selected track shows its best available source and range, even with the TSD closed. **AESA** means APG-77 air radar, **SAR** surface radar, **ESM** ALR-94, **L16** Link 16 and **VIS** visual. A local radar return replaces a link-only indication automatically. Off the glass, the helmet adds a short tag below the existing symbol (`AESA 28NM` → `A 28`). Bearing-only reports show degrees, not distance. A received jammer shows `HOJ 174°` / `H 174°`; the bearing clears during acquisition or signal loss.
+**HUD / HMCS:** Both displays put the same label beside the selected target. The marker stays on the target, between the text and the center of your view. The first line gives the best source and compass bearing (`E 179°`), the second the slant range in your selected units (`24.5 NM`). **A** means APG-77 air radar, **S** surface radar, **E** ALR-94 and **L** Link 16. Bearing-only reports omit the second line. **H** marks a received jammer bearing and clears on signal loss. There is no separate target readout in the weapon column.
+
+The native RWR controls its own HUD symbols. They remain visible even when they overlap flight data or missile messages.
 
 When you select a jammer on **RADAR or TSD**, a successful HOJ acquisition command clears the previous TSD aircraft designation and conflicting radar locks. ACQ means the receiver is searching; HOJ* and a cyan H indicate a received signal. The bearing gives neither range nor identification. Select another track to hand control back; losing the signal does not restore the old target.
 
