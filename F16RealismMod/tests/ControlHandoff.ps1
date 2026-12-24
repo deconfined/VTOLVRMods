@@ -147,7 +147,13 @@ Assert-True ([single]$getSar.Invoke($null, @($true, $false)) -lt [single]$getSar
 # Use the actual switcher event and steering fields without a Unity scene. The
 # native event fires after the game sets four FORWARD bars or one SLEW bar.
 $volType = $mod.GetType('F16RealismMod.ViperRadarVolume', $true)
-$volCtor = $volType.GetConstructor($instFlags,$null,[type[]]@([AdvancedRadarController],[RadarScopeSwitcher]),$null)
+$volCtor = $volType.GetConstructor($instFlags,$null,[type[]]@([AdvancedRadarController],[RadarScopeSwitcher],[FlightInfo]),$null)
+$axisGate = $mod.GetType('F16RealismMod.ViperElevationPatch', $true).GetMethod('Prefix',$staticFlags)
+$weightOnWheels = [FlightInfo].GetField('_isLanded',$instFlags)
+$surfaceSpeed = [FlightInfo].GetField('<surfaceSpeed>k__BackingField',$instFlags)
+function Test-Elevation($controller, [single]$x, [single]$y) {
+    $axisGate.Invoke($null,@($controller,[UnityEngine.Vector3]::new($x,$y,0)))
+}
 $modeSignal = [RadarScopeSwitcher].GetField('OnSetManualSlew',$instFlags)
 $groundMode = $volType.GetMethod('SetGround',$instFlags)
 $centerKey = $volType.GetMethod('Recenter',$instFlags)
@@ -161,11 +167,17 @@ foreach ($manual in $true,$false) {
     $steer.elevationBars = if ($manual) { 1 } else { 4 }
     $steer.currentElevationAdjust = [single]8.4
     $steer.currentAzimuthAdjust = [single]-12
-    $vol = $volCtor.Invoke(@($steer,$switcher))
+    $flightInfo = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject([FlightInfo])
+    $vol = $volCtor.Invoke(@($steer,$switcher,$flightInfo))
+    $otherSteer = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject([AdvancedRadarController])
+    Assert-True (Test-Elevation $otherSteer .8 -.5) 'Never alter another aircraft throttle mapping'
+    Assert-True ((Test-Elevation $steer 0 .7) -eq $manual) 'Air starts accept deliberate elevation only in SLEW'
+    [void](Test-Elevation $steer 0 0)
     Assert-True ($steer.lockForward -eq !$manual -and $steer.elevationBars -eq 4) 'AIR setup must honor the saved steering mode with four bars'
     Assert-Near $steer.currentElevationAdjust 8.4 .001 'Saved tilt survives initialization'
     $groundMode.Invoke($vol,@($true))
     Assert-True (!$centerKey.Invoke($vol,$null)) 'CTR must not steal a SAR button'
+    Assert-True (!(Test-Elevation $steer 0 .9)) 'No hidden manual tilt in GND'
     Assert-True ($steer.elevationBars -eq $(if ($manual) { 1 } else { 4 })) 'GND retains the original radar scan'
     $groundMode.Invoke($vol,@($false))
     Assert-True ($steer.elevationBars -eq 4) 'Returning to AIR must resume volume search'
@@ -175,14 +187,48 @@ foreach ($manual in $true,$false) {
         $steer.elevationBars = 1
         $modeSignal.GetValue($switcher).Invoke($true)
     }
+    Assert-True (!(Test-Elevation $steer 0 .9)) 'GND / FORWARD hold must not bleed into AIR SLEW'
+    [void](Test-Elevation $steer 0 0)
+    $weightOnWheels.SetValue($flightInfo,$true)
+    Assert-True (Test-Elevation $steer 0 -.7) 'Stopped preflight adjustment remains available'
+    [void](Test-Elevation $steer 0 0)
+    foreach ($sign in -1,1) {
+        # Recorded taxi turn: 159 to 286 degrees. The replay has speeds, not
+        # stick vectors; exercise both diagonal and vertical release paths.
+        foreach ($speed in 8.6,6.9,4.3,.9) {
+            $surfaceSpeed.SetValue($flightInfo,[single]$speed)
+            Assert-True (!(Test-Elevation $steer (.8*$sign) (-.6*$sign))) 'Taxi steering must not move the volume'
+            [void](Test-Elevation $steer 0 0)
+            Assert-True (!(Test-Elevation $steer 0 (-.8*$sign))) 'Rolling vertical input must not move the volume'
+        }
+        $weightOnWheels.SetValue($flightInfo,$false)
+        Assert-True (!(Test-Elevation $steer 0 (-.8*$sign))) 'Takeoff must not accept a held taxi command'
+        [void](Test-Elevation $steer 0 0)
+        Assert-True (!(Test-Elevation $steer .04 .07)) 'Ignore small vertical drift'
+        Assert-True (Test-Elevation $steer .08 (.6*$sign)) 'One neutral event rearms intentional slew in either direction'
+        Assert-True (!(Test-Elevation $steer (.65*$sign) .52)) 'Airborne rudder must not slew the radar'
+        Assert-True (!(Test-Elevation $steer .01 .02)) 'Nonzero release is not neutral'
+        Assert-True (!(Test-Elevation $steer 0 .6)) 'Ignore vertical overshoot after steering'
+        [void](Test-Elevation $steer 0 0)
+        $weightOnWheels.SetValue($flightInfo,$true)
+    }
+    $weightOnWheels.SetValue($flightInfo,$false)
+    $steer.boresightMode = $true
+    Assert-True (!(Test-Elevation $steer 0 .7)) 'No hidden tilt in boresight'
+    $steer.boresightMode = $false
+    Assert-True (!(Test-Elevation $steer 0 .7)) 'Require a fresh gesture when leaving boresight'
+    [void](Test-Elevation $steer 0 0)
+    Assert-True (Test-Elevation $steer 0 -.8) 'Deliberate manual command before CTR'
     Assert-True ($steer.elevationBars -eq 4 -and $centerKey.Invoke($vol,$null)) 'Manual slew must retain four bars and accept CTR'
     Assert-True ($steer.currentElevationAdjust -eq 0 -and $steer.currentAzimuthAdjust -eq -12 -and !$steer.lockForward) 'CTR changes only elevation, not azimuth or mode'
+    Assert-True (!(Test-Elevation $steer 0 -.8)) 'Held input must not undo CTR'
     if ($manual) {
         $steer.lockForward = $true
         $steer.elevationBars = 4
         $modeSignal.GetValue($switcher).Invoke($false)
     }
     $restoreScan.Invoke($vol,$null)
+    Assert-True (Test-Elevation $steer .8 .5) 'Unload releases the input guard'
     Assert-True ($steer.lockForward -eq $manual -and $steer.elevationBars -eq $(if ($manual) { 4 } else { 1 })) 'Unload must restore stock bars for the current pilot selection'
 }
 # Apply the game's actual SLEW bar offsets to the input and check the beam

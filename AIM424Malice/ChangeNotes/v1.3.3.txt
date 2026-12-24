@@ -1,0 +1,3 @@
+- When a datalink track weakens, the Malice now searches earlier and follows the last reliable position and velocity instead of jumping to a less accurate estimate. It still needs a radar return to lock.
+- The missile stops lofting earlier and switches to proportional steering when its seeker locks on.
+- A stale target estimate can no longer trigger a proximity explosion without a nearby aircraft or missile.

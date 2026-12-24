@@ -135,7 +135,15 @@ namespace RadarGuidanceRealism
 
             bool isHostile = missile.actor == null || cand.team != missile.actor.team;
             bool isAir = cand.role == Actor.Roles.Air;
-            Vector3 candPos = selInfo.estimatedPosition.sqrMagnitude > 1f ? selInfo.estimatedPosition : cand.position;
+            Vector3 candPos = selInfo.estimatedPosition;
+            // A Malice needs an actual track for a new assignment. Do not fill
+            // missing range from the actor behind a receiver bearing.
+            if (aamClass == ModernAamClass.Aim424)
+            {
+                if (selInfo.bestSource == TacticalSituationController.DataSources.RWR || candPos.sqrMagnitude <= 1f)
+                    return false;
+            }
+            else if (candPos.sqrMagnitude <= 1f) candPos = cand.position;
 
             if (!PulseDopplerPhysics.CanMidCourseRetarget(
                     aamClass,
@@ -219,6 +227,7 @@ namespace RadarGuidanceRealism
         private string hudMessageId;
 
         internal Missile Missile => missile;
+        internal bool IsMalice => aamClass == ModernAamClass.Aim424;
         internal string HudMessageId => hudMessageId ?? (hudMessageId = missile.GetInstanceID().ToString());
         internal float TelemetryTti => missile && missile.hasTarget ? missile.timeToImpact : 999f;
 
@@ -236,7 +245,7 @@ namespace RadarGuidanceRealism
 
         private void FixedUpdate()
         {
-            if (Main.Instance == null || !missile || !missile.fired || missile.hasDetonated || missile.missed)
+            if (Main.Instance == null || !missile || !missile.isLocal || !missile.fired || missile.hasDetonated || missile.missed)
             {
                 ModernBvrDatalink.Unregister(this);
                 enabled = false;
@@ -245,6 +254,10 @@ namespace RadarGuidanceRealism
 
             if (ModernBvrDatalink.TryMidCourseRetarget(missile, aamClass))
                 retargeted = true;
+
+            // Malice disables the native ballistic calculation on final approach
+            // and restores it on a longer retarget. Never reintroduce loft there.
+            if (IsMalice && missile.maxBallisticOffset == 0f) return;
 
             float range = missile.hasTarget
                 ? Vector3.Distance(missile.transform.position, missile.estTargetPos)

@@ -243,6 +243,18 @@ $aBandit = [object[]]@($seekerPos, $estPos, $estVel, [float]4500, $false, $true,
 $okBandit = $scoreMeth.Invoke($null, $aBandit)
 Assert-True ($okBandit -and $okCross -and ([float]$aBandit[9] -lt [float]$aCrossFriend[9])) 'Velocity-matched bandit must beat closer crossing aircraft in 4D correlation score'
 
+# An early Malice search must keep both the weapon's current range tolerance
+# and the existing Doppler discrimination. The seeker has no actor identity cue.
+$badCue = [UnityEngine.Vector3]::new(-28445,-7991,-30670)
+$returnPos = [UnityEngine.Vector3]::new(-14166,-7429,-18389)
+$returnVel = [UnityEngine.Vector3]::new(75,-4,198)
+$weakTrack = [object[]]@([UnityEngine.Vector3]::zero,$badCue,$returnVel,[float]4500,$false,$true,$returnPos,$returnVel,[float]50,[float]0)
+Assert-True (!$scoreMeth.Invoke($null,$weakTrack)) 'A well-supported seeker must reject a contact 19 km from the cue'
+$weakTrack[3] = [float]22000
+Assert-True ($scoreMeth.Invoke($null,$weakTrack)) 'A measured return matching the degraded track must reach the lock request'
+$weakTrack[7] = [UnityEngine.Vector3]::new(-75,4,-198)
+Assert-True (!$scoreMeth.Invoke($null,$weakTrack)) 'A larger range tolerance must not disable Doppler rejection'
+
 # 7b. No-IFF blue-on-blue risk: friendly matching predicted 4D gate passes cleanly (no team check)
 $aTailChase = [object[]]@($seekerPos, $estPos, $estVel, [float]4500, $false, $true, [UnityEngine.Vector3]::new(50, 8000, 15000), [UnityEngine.Vector3]::new(5, 0, -270), [float]50, [float]0)
 $okTail = $scoreMeth.Invoke($null, $aTailChase)

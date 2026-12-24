@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using HarmonyLib;
 using UnityEngine;
 
@@ -10,6 +11,10 @@ namespace AIM424Malice
         private static readonly AccessTools.FieldRef<Missile, float> ThrustHeat =
             AccessTools.FieldRefAccess<Missile, float>("thrustHeat");
 
+        // The motor disables itself at burnout, but the missile can keep flying.
+        // Track the lifetime of the projectile, including quickload clones.
+        private static readonly Dictionary<Missile, MaliceMotor> Projectiles = new Dictionary<Missile, MaliceMotor>();
+        [SerializeField] internal MaliceTrack Track;
         [SerializeField] private Missile effectsSource;
         [SerializeField] private PulseClock clock;
         private Missile missile;
@@ -20,6 +25,21 @@ namespace AIM424Malice
         public bool IsPulse2Waiting => clock.State == PulseState.Waiting;
         public bool IsPulse2Burning => clock.State == PulseState.Burning;
 
+        internal static MaliceMotor LocalFlight(Missile m) =>
+            Main.Active != null && m.isLocal && m.fired && !m.hasDetonated && Projectiles.TryGetValue(m, out var motor)
+                ? motor : null;
+
+        internal static void ReleaseFlights()
+        {
+            foreach (var m in Projectiles.Keys)
+            {
+                if (!m || !m.isLocal || !m.fired) continue;
+                MaliceFlight.SetSearch(m, false);
+                MaliceFlight.Approach(m, 0f, false, false);
+            }
+            Projectiles.Clear();
+        }
+
         internal void Initialize(Missile source)
         {
             effectsSource = source;
@@ -29,14 +49,18 @@ namespace AIM424Malice
         private void Awake()
         {
             missile = GetComponent<Missile>();
+            Projectiles[missile] = this;
             missile.OnFired += OnFired;
         }
 
         private void OnFired()
         {
+            Track = default;
             enabled = true;
-            if (missile.isLocal)
-                Debug.Log($"[AIM424Malice] #{missile.GetInstanceID()} launched, dual pulse {MaliceFlight.FirstBurn}s + {MaliceFlight.SecondBurn}s.");
+            if (!missile.isLocal) return;
+            MaliceFlight.SetSearch(missile, false);
+            MaliceFlight.Approach(missile, 0f, false, false);
+            Debug.Log($"[AIM424Malice] #{missile.GetInstanceID()} launched, dual pulse {MaliceFlight.FirstBurn}s + {MaliceFlight.SecondBurn}s.");
         }
 
         private void FixedUpdate()
@@ -114,6 +138,7 @@ namespace AIM424Malice
 
         private void OnDestroy()
         {
+            Projectiles.Remove(missile);
             if (missile) missile.OnFired -= OnFired;
         }
     }

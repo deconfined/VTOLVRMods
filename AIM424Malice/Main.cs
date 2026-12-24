@@ -122,7 +122,11 @@ namespace AIM424Malice
         public override void UnLoad()
         {
             VTResources.OnLoadingPlayerVehicles -= RefreshVehicles;
-            if (Active == this) Active = null;
+            if (Active == this)
+            {
+                MaliceMotor.ReleaseFlights();
+                Active = null;
+            }
             RestoreScenario();
             catalog?.Dispose();
             catalog = null;
@@ -161,10 +165,8 @@ namespace AIM424Malice
     {
         private static bool Prefix(Missile __instance)
         {
-            if (Main.Active == null || !__instance || !__instance.isLocal || !__instance.fired || __instance.missed)
-                return true;
-            var motor = __instance.GetComponent<MaliceMotor>();
-            if (!motor) return true;
+            var motor = MaliceMotor.LocalFlight(__instance);
+            if (!motor || __instance.missed) return true;
             float age = Time.time - __instance.timeFired - __instance.thrustDelay;
             Vector3 vel = __instance.rb ? __instance.rb.velocity : __instance.transform.forward;
             return !MaliceFlight.ShouldSuppressStockCheckMiss(

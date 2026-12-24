@@ -27,8 +27,9 @@ On the F-16 and F-22A, each modern missile's status appears in place of its coun
 - **JATM and Malice motor phase:** `P1` covers launch and the coast before relight. `P2*` appears when the motor actually fires again. After burnout, `P2` stays on the row. Seeker activation alone does not change the phase. The AIM-120D and missiles without motor telemetry have no phase label.
 - **Conditional retargeting:** before the seeker takes over, a linked missile can switch to a different eligible hostile air track selected on the TSD if its original target is destroyed or lost. Changing selection alone does not redirect a missile with a valid target.
 - **Adaptive loft:** the missile adjusts its climb based on range, altitude and missile type, then flattens its flight path near the target or when the seeker takes over.
+- **Malice handoff:** a weak or aging datalink track can start radar search early. `ACT` still means a radar lock, not just a search. The missile stops lofting on final approach and compares radar returns against the assigned track. Friendly fire remains possible.
 
-Older missiles such as the AIM-120C, AIM-54 and AIM-7 do not gain these three features. The shared radar and active-seeker changes still apply where supported.
+Older missiles such as the AIM-120C, AIM-54 and AIM-7 do not gain these features. The shared radar and active-seeker changes still apply where supported.
 
 ## Ground clutter and track memory (v1.0.0)
 - **Parked & Taxiing Aircraft Rejection:** Aircraft sitting on runways, aprons, or moving aircraft carriers (`< 22 m/s` / `~43 kt` surface-relative speed, or below radial MDV while grounded) cannot be detected by A/A search radars, locked in STT/TWS, fired on via TSD/Link-16 AAM datalink, or acquired by pitbull/maddog AAM seekers.

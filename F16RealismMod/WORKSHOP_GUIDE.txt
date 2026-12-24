@@ -83,7 +83,7 @@ The F-16's center vertical pedestal display ([b]Tall_MFD[/b]) works like the rea
 The RADAR page keeps the stock PPI and B-scope views. The bottom buttons change with AIR / GND mode.
 [list]
 [*][b]AESA Envelope:[/b] 105 km search / 85 km lock, 260°/s agile scan speed, frequency-hopping ECCM, and upgraded chaff rejection.
-[*][b]Four-bar AIR search:[/b] The radar remembers FORWARD or SLEW. Both sweep four bars. FORWARD follows the nose. In SLEW the throttle thumbstick moves the search volume up or down relative to the horizon.
+[*][b]Four-bar AIR search:[/b] The radar remembers FORWARD or SLEW. Both sweep four bars. FORWARD follows the nose. In SLEW, move the throttle thumbstick vertically while stopped or airborne. After steering or taxiing, release it to neutral first.
 [*][b]B3 — search volume:[/b] 4B+8° means four bars centered eight degrees above the horizon. Press B3 or use RADAR -> OPT -> L3 to switch FORWARD / SLEW. The center stops short of the antenna limits so all four bars fit.
 [*][b]B4 — CTR:[/b] In SLEW, tap CTR to request level search without changing azimuth or switching modes. If contacts on the TSD are missing from RADAR, check the elevation first.
 [*][b]LPI Mode (T3):[/b] Starts at LPI+. Lower transmit power reduces your visibility to enemy warning receivers but can cost weak returns and SAR range. Press T3 for normal power (LPI-).

@@ -100,6 +100,124 @@ try {
         $turn -lt 55 -or $turn -gt 70) {
         throw '340mm AESA seeker, reacquire mode, or heavy-LRAAM steering profile out of expected bounds'
     }
+    # The TSC's Known lifetime is much longer than a useful measurement.
+    $trackType = $dll.GetType('AIM424Malice.MaliceTrack', $true)
+    $members = [Reflection.BindingFlags]'NonPublic,Instance'
+    $observe = $trackType.GetMethod('Observe', $members)
+    $weak = $trackType.GetField('Degraded', $members)
+    $sourceEnum = $game.GetType('TacticalSituationController+DataSources', $true)
+    $stateEnum = $game.GetType('TacticalSituationController+TargetStates', $true)
+    $track = ,([Activator]::CreateInstance($trackType))
+    function Assert-Track([int]$id, [string]$source, [string]$state, [float]$age, [float]$confidence,
+                          [bool]$degraded, [bool]$coast) {
+        $hold = $observe.Invoke($track[0], @($id, [Enum]::Parse($stateEnum,$state), [Enum]::Parse($sourceEnum,$source), $age, $confidence))
+        if ($hold -ne $coast -or $weak.GetValue($track[0]) -ne $degraded) {
+            throw "Unexpected track decision for $id $source $state ${age}s confidence=$confidence"
+        }
+    }
+    Assert-Track 55 RWR Known 0 1 $true $false
+    Assert-Track 55 Radar Known .1 1 $false $false
+    Assert-Track 55 RWR Known 0 .4 $true $true
+    Assert-Track 55 RWRTriangulated Known .2 .33 $true $true
+    Assert-Track 55 Radar Known .2 .25 $true $true
+    Assert-Track 55 Radar Known 10.91 1 $true $true
+    Assert-Track 55 Radar Uncertain 30 .25 $true $true
+    Assert-Track 55 Radar Lost 35 .25 $true $false
+    Assert-Track 55 RWR Known .05 .3 $true $false
+    Assert-Track 55 Radar Known .1 1 $false $false
+    Assert-Track 56 RWR Known .05 .3 $true $false
+    Assert-Track 56 Optical Known .1 .9 $false $false
+    Assert-Track 56 Radar Known 4 1 $true $true
+    Assert-Track 56 Radar Known .1 1 $false $false
+
+    $setSearch = $flight.GetMethod('SetSearch', $flags)
+    $approach = $flight.GetMethod('Approach', $flags)
+    $match = $flight.GetMethod('Correlates', $flags)
+    $closePass = $flight.GetMethod('ClosePass', $flags)
+    $origin = [UnityEngine.Vector3]::zero
+    $lockRange = $lType.GetField('maxRange').GetValue($lock)
+    $detectRange = $rType.GetField('detectionRange').GetValue($search)
+    $baselineError = $mType.GetField('aamSearchMaxError').GetValue($missile)
+    $loft = $mType.GetField('maxBallisticOffset')
+    $cap = $mType.GetField('maxLoftAltOverT')
+    $nav = $mType.GetField('navMode')
+
+    # Replayed second shot at +57s. Use the eventual false detonation point
+    # as a stationary *hypothetical* bad cue; no TSC vector was recorded.
+    $cue = [UnityEngine.Vector3]::new(-28445,-7991,-30670)
+    $contact = [UnityEngine.Vector3]::new(-14166,-7429,-18389)
+    $motion = [UnityEngine.Vector3]::new(75,-4,198)
+    $setSearch.Invoke($null, @($missile,$true))
+    if ($mType.GetField('pitbullRange').GetValue($missile) -le $cue.magnitude -or
+        $mType.GetField('aamSearchMaxError').GetValue($missile) -le ($cue-$contact).magnitude -or
+        $lockRange -ne $lType.GetField('maxRange').GetValue($lock) -or $detectRange -ne $rType.GetField('detectionRange').GetValue($search)) {
+        throw 'Stale link must open the search early without increasing radar reach'
+    }
+    foreach ($velocity in $origin,$motion) {
+        if (!$match.Invoke($null, @($origin,$cue,$velocity,$contact,$motion,$lockRange))) {
+            throw 'A detected contact near the cue bearing must survive large range error'
+        }
+    }
+    $forwardCue = [UnityEngine.Vector3]::new(0,0,36000)
+    foreach ($case in @(
+        @($motion,[UnityEngine.Vector3]::new(0,0,19000),[UnityEngine.Vector3]::new(-75,4,-198)),
+        @($origin,[UnityEngine.Vector3]::new(7500,0,18800),$motion),
+        @($origin,[UnityEngine.Vector3]::new(0,0,26500),$motion),
+        @($origin,[UnityEngine.Vector3]::new(0,0,3000),$motion)
+    )) {
+        if ($match.Invoke($null, @($origin,$forwardCue,$case[0],$case[1],$case[2],$lockRange))) {
+            throw 'Broad search accepted a crossing, unrelated or out-of-range return'
+        }
+    }
+    $approach.Invoke($null,@($missile,[float]$cue.magnitude,$false,$true))
+    if ($loft.GetValue($missile) -ne 0 -or $cap.GetValue($missile) -ne 0 -or $nav.GetValue($missile).ToString() -ne 'LeadTime') {
+        throw 'Uncertain search must flatten before lock without using active guidance'
+    }
+    $setSearch.Invoke($null, @($missile,$false))
+    if ($activation -ne $mType.GetField('pitbullRange').GetValue($missile) -or
+        $baselineError -ne $mType.GetField('aamSearchMaxError').GetValue($missile)) {
+        throw 'Reliable link or acquisition must restore normal range correlation'
+    }
+
+    # First flight: already descending steeply from 6 km above the contact.
+    # Native altitude clamping must not cancel lead or fight terminal steering.
+    $approach.Invoke($null,@($missile,[float]29000,$false,$true))
+    if ($loft.GetValue($missile) -ne 0 -or $cap.GetValue($missile) -ne 0) { throw 'Late loft before handoff' }
+    foreach ($range in 17964,4188,2491,791,225) {
+        $loft.SetValue($missile,[float]15)
+        $cap.SetValue($missile,[float]1500)
+        $approach.Invoke($null,@($missile,[float]$range,$true,$true))
+        if ($nav.GetValue($missile).ToString() -ne 'Proportional' -or $loft.GetValue($missile) -ne 0 -or $cap.GetValue($missile) -ne 0) {
+            throw "Active lock at ${range}m must use native terminal navigation, not inherited loft"
+        }
+    }
+    $approach.Invoke($null,@($missile,[float]225,$false,$true))
+    if ($nav.GetValue($missile).ToString() -ne 'LeadTime') { throw 'Lost lock retained active steering' }
+    $approach.Invoke($null,@($missile,[float]90000,$false,$true))
+    if ($loft.GetValue($missile) -le 0 -or $cap.GetValue($missile) -le 0) { throw 'Long retarget retained terminal steering' }
+    $loft.SetValue($missile,[float]67)
+    $approach.Invoke($null,@($missile,[float]56000,$false,$true))
+    if ($loft.GetValue($missile) -ne 67) { throw 'Long-range adaptive loft was overwritten' }
+    $approach.Invoke($null,@($missile,[float]1000,$false,$false))
+    if ($loft.GetValue($missile) -ne 67 -or $nav.GetValue($missile).ToString() -ne 'LeadTime') {
+        throw 'A synthetic HOJ bearing must not trigger the range transition'
+    }
+
+    foreach ($case in @(
+        @([UnityEngine.Vector3]::new(16494,404,17890),[UnityEngine.Vector3]::new(1220,248,1215),$false),
+        @([UnityEngine.Vector3]::new(-32,-86,99),[UnityEngine.Vector3]::new(1060,843,1105),$false),
+        @([UnityEngine.Vector3]::new(0,0,44),$origin,$true),
+        @([UnityEngine.Vector3]::new(0,0,45),$origin,$false),
+        @([UnityEngine.Vector3]::new(44,0,15),[UnityEngine.Vector3]::new(0,0,-1500),$true),
+        @([UnityEngine.Vector3]::new(44,0,15),[UnityEngine.Vector3]::new(0,0,1500),$false),
+        @([UnityEngine.Vector3]::new(0,0,76),[UnityEngine.Vector3]::new(0,0,-1500),$false)
+    )) {
+        if ($closePass.Invoke($null, @($case[0],$case[1],[float]0.02,[float]45)) -ne $case[2]) {
+            throw "Wrong physical proximity verdict for $($case[0]) moving at $($case[1])"
+        }
+    }
+    Write-Host 'Malice track aging, coast and retarget, early search, return correlation, terminal navigation and swept proximity passed.'
+
     $pulseType = $dll.GetType('AIM424Malice.PulseClock', $true)
     $step = $pulseType.GetMethod('Step', [Reflection.BindingFlags]'NonPublic,Instance')
     $duration = $flight.GetField('SecondBurn', $flags).GetRawConstantValue()
@@ -179,6 +297,11 @@ try {
             foreach ($p in $pm.GetParameters()) {
                 if ($p.IsOut -or $p.Name -eq '__state' -or $p.Name -eq '__args') {
                     throw "Mono-safety violation on $($t.Name).$($pm.Name) param $($p.Name)"
+                }
+                if ($p.Name.StartsWith('___')) {
+                    $field = $info.declaringType.GetField($p.Name.Substring(3),$allFlags)
+                    $element = if ($p.ParameterType.IsByRef) { $p.ParameterType.GetElementType() } else { $p.ParameterType }
+                    if (!$field -or $field.FieldType -ne $element) { throw "Invalid $($t.Name) field $($p.Name)" }
                 }
             }
         }

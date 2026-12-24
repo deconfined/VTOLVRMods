@@ -1,0 +1,3 @@
+- Adaptive loft no longer pulls the AIM-424 Malice back into a climb on final approach. Its seeker checks radar returns against the predicted track. Friendly fire is still possible.
+- An RWR bearing alone can no longer redirect a Malice to a new target. Home-on-jam launches still work.
+- Quickloading a flight restores the Malice's datalink tracking and HUD status.

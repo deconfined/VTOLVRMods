@@ -752,7 +752,7 @@ namespace F16RealismMod
             // MFDRadarOptions persists updateAdvElevation as the pilot's SLEW
             // preference. Let the native switcher own both it and the azimuth UI.
             if (scopeSwitcher != null && radarUI.radarCtrlr != null)
-                volume = new ViperRadarVolume(radarUI.radarCtrlr, scopeSwitcher);
+                volume = new ViperRadarVolume(radarUI.radarCtrlr, scopeSwitcher, myActor ? myActor.flightInfo : null);
             ApplyAesaPowerProfile();
 
             // 2. Build surface contact icon pools and wire native GPU GroundRadarDispatcher SAR

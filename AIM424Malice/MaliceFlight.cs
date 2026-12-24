@@ -11,6 +11,10 @@ namespace AIM424Malice
         internal const float FirstBurn = 28f;
         internal const float SecondBurn = 15f;
         internal const float SecondPower = 18f;
+        private const float NormalSearch = 22000f;
+        private const float NormalError = 4500f;
+        private const float UncertainError = 22000f;
+        private const float DirectApproach = 32000f;
 
         // Pulse-2 CheckMiss overshoot cutoff (#4): only allow behind-missile miss detection
         // inside this distance while Pulse 2 is still waiting or burning.
@@ -38,10 +42,9 @@ namespace AIM424Malice
             missile.angularDrag = 14f;
 
             // Upgrade the AIM-54 donor's seeker while keeping its native HOJ antenna.
-            missile.pitbullRange = 22000f;
+            SetSearch(missile, false);
             missile.pitbullFov = 55f;
             missile.aamSearchFov = 15f;
-            missile.aamSearchMaxError = 4500f;
             missile.allowAutoHOJ = true;
             // Stock AIM-54 uses OriginalTarget, which checks `t == originalRadarTarget`.
             // VTOL VR only assigns originalRadarTarget on a hard radarLock (never on
@@ -75,10 +78,69 @@ namespace AIM424Malice
             zone.avgVelocityRangeScale = PeakRange;
             zone.avgVelocityScale = 1650f;
 
-            // Default stratospheric loft profile (dynamically modulated when RadarGuidanceRealism is loaded).
+            missile.navMode = Missile.NavModes.LeadTime;
+            DefaultLoft(missile);
+        }
+
+        internal static void SetSearch(Missile missile, bool degraded)
+        {
+            // Start listening when the near edge of the uncertain track could be
+            // inside the radar's reach. No change to detection or locking range.
+            missile.pitbullRange = degraded ? missile.aamSearchRadar.detectionRange + UncertainError : NormalSearch;
+            missile.aamSearchMaxError = degraded ? UncertainError : NormalError;
+        }
+
+        internal static bool Correlates(Vector3 origin, Vector3 estimate, Vector3 velocity,
+            Vector3 contact, Vector3 contactVelocity, float lockRange)
+        {
+            Vector3 toContact = contact - origin;
+            if (toContact.sqrMagnitude > lockRange * lockRange) return false;
+            float error = (contact - estimate).sqrMagnitude;
+            if (error <= NormalError * NormalError) return true;
+            if (error > UncertainError * UncertainError) return false;
+
+            // Don't trade a poor range estimate for a wide, unassigned search.
+            // With no useful velocity cue require a closer bearing match.
+            Vector3 cue = estimate - origin;
+            if (cue.sqrMagnitude < 1f || toContact.sqrMagnitude < 1f) return false;
+            bool moving = velocity.sqrMagnitude > 25f;
+            if (Vector3.Angle(cue, toContact) > (moving ? 15f : 10f)) return false;
+            return !moving || (velocity - contactVelocity).sqrMagnitude <= 200f * 200f;
+        }
+
+        private static void DefaultLoft(Missile missile)
+        {
             missile.lowEnergyLoftAngle = 32f;
             missile.maxBallisticOffset = 95f;
             missile.maxLoftAltOverT = 15500f;
+        }
+
+        internal static void Approach(Missile missile, float range, bool locked, bool assigned)
+        {
+            missile.navMode = locked && assigned ? Missile.NavModes.Proportional : Missile.NavModes.LeadTime;
+            if (assigned && (locked || range <= Mathf.Max(DirectApproach, missile.pitbullRange)))
+            {
+                // A positive altitude cap can rotate the lead point all the way
+                // back to the line of sight during a steep descent. Zero disables
+                // both that clamp and the donor's ballistic offset.
+                missile.lowEnergyLoftAngle = 0f;
+                missile.maxBallisticOffset = 0f;
+                missile.maxLoftAltOverT = 0f;
+            }
+            else if (missile.maxBallisticOffset == 0f)
+            {
+                // A retarget or recovered range fix can put us back in midcourse.
+                // Leave any active long-range adaptive loft profile alone.
+                DefaultLoft(missile);
+            }
+        }
+
+        internal static bool ClosePass(Vector3 separation, Vector3 relativeVelocity, float step, float radius)
+        {
+            float speedSquared = relativeVelocity.sqrMagnitude;
+            float time = speedSquared > 0f
+                ? Mathf.Clamp(-Vector3.Dot(separation, relativeVelocity) / speedSquared, 0f, step) : 0f;
+            return (separation + relativeVelocity * time).sqrMagnitude < radius * radius;
         }
 
         /// <summary>

@@ -1,0 +1,2 @@
+- Steering with the throttle thumbstick no longer slews the radar down during taxi. Rudder and nosewheel steering still work normally.
+- In SLEW, release the thumbstick to neutral after steering, then move it vertically while stopped or airborne. B4 CTR still recenters elevation without changing azimuth or your saved radar mode.

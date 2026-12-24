@@ -660,6 +660,17 @@ namespace RadarGuidanceRealism
         }
     }
 
+    [HarmonyPatch(typeof(Missile), nameof(Missile.QL_ResumeMissile))]
+    internal static class Patch_Malice_Resume
+    {
+        private static void Postfix(Missile __instance)
+        {
+            if (Main.Instance != null && __instance.isLocal && __instance.fired &&
+                PulseDopplerPhysics.ClassifyModernBvrAam(__instance.name) == ModernAamClass.Aim424)
+                ModernBvrDatalink.AttachOnFire(__instance);
+        }
+    }
+
     /// <summary>
     /// Attaches unified collimated HUD two-way datalink telemetry to HUDWeaponInfo across all
     /// aircraft (tracks airborne AIM-120D, AIM-260A, and AIM-424 flights together).
@@ -718,6 +729,8 @@ namespace RadarGuidanceRealism
             bool hasBestUnit = false;
 
             List<Actor> detected = search.detectedActors;
+            var flight = !maddog && detected.Count != 0 ? __instance.GetComponent<ModernBvrFlight>() : null;
+            bool measured = flight && flight.IsMalice;
             for (int i = 0; i < detected.Count; i++)
             {
                 Actor cand = detected[i];
@@ -733,7 +746,9 @@ namespace RadarGuidanceRealism
                 if (!search.detectedUnits.TryGetValue(cand, out Radar.DetectedUnit du))
                     continue;
 
-                Vector3 candVel = du.detectedVelocity.sqrMagnitude > 1e-3f ? du.detectedVelocity : cand.velocity;
+                // The Malice's uncertain-range filter and this scorer must use
+                // the same radar return, including any measurement error.
+                Vector3 candVel = measured || du.detectedVelocity.sqrMagnitude > 1e-3f ? du.detectedVelocity : cand.velocity;
                 float score;
                 if (!PulseDopplerPhysics.ScoreActiveSeekerCandidate(
                         seekerPos,
@@ -742,7 +757,7 @@ namespace RadarGuidanceRealism
                         __instance.aamSearchMaxError,
                         maddog,
                         hasDatalink,
-                        cand.position,
+                        measured ? du.estimatedPosition : cand.position,
                         candVel,
                         du.returnSignal,
                         out score))
