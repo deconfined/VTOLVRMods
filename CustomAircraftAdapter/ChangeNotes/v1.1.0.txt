@@ -1,0 +1,5 @@
+v1.1.0 — Custom aircraft on both teams
+
+- PvP and PvPvE missions now offer the same custom aircraft choices as PvE. Join an eligible fixed-wing slot on either team and use Select Spawn in the briefing room to choose a loaded F-22A, F-16 or A-10D.
+- The original aircraft stays the default. You keep your team, flight and spawn location, including carrier bays. Existing aircraft choices and helicopter slots are preserved.
+- The host and all players should load the same aircraft mods so their Select Spawn menus match.

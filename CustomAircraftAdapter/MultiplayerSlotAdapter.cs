@@ -8,7 +8,7 @@ namespace CustomAircraftAdapter
 {
     /// <summary>
     /// Adds loaded custom aircraft (F-22A, F-16, A-10D) as selectable alternate spawns on every
-    /// fixed-wing PvE multiplayer slot without overwriting or removing any vanilla aircraft slots.
+    /// eligible fixed-wing multiplayer slot on either team, without replacing any vanilla slots.
     /// Each slot defaults to its original vanilla aircraft (altIdx = -1) and lets players switch
     /// between the vanilla aircraft and any installed custom aircraft in the MP briefing room.
     /// </summary>
@@ -56,10 +56,6 @@ namespace CustomAircraftAdapter
                 if (spawner == null || !(spawner.prefabUnitSpawn is MultiplayerSpawn))
                     continue;
 
-                // A playable team on both sides means PvP; leave PvP scenarios untouched.
-                if (targetSpawners.Count != 0 && targetSpawners[0].team != spawner.team)
-                    return null;
-
                 targetSpawners.Add(spawner);
                 if (!alreadyAdapted && HasAdapterAlternates(spawner))
                     alreadyAdapted = true;
@@ -76,14 +72,27 @@ namespace CustomAircraftAdapter
                 return null;
 
             LegacyAircraftFix.RepairAllLoadedExternalVehicles();
-            targetSpawners.Sort((a, b) => a.unitInstanceID.CompareTo(b.unitInstanceID));
-
             adaptedScenario = new WeakReference<VTScenario>(scenario);
-            addedAltFields = new ConditionalWeakTable<Dictionary<string, string>, AircraftProfile>();
+            var addedAltsByUnitId = AppendAlternates(targetSpawners, loadedProfiles, out int totalAltsAdded);
+            if (addedAltsByUnitId.Count > 0)
+            {
+                int carriersUpdated = SyncCarrierSpawnPoints(scenario, addedAltsByUnitId);
+                Main.Log("MP scenario '" + (scenario.scenarioName ?? "") + "': retained all " +
+                         targetSpawners.Count + " stock slots and added " + totalAltsAdded +
+                         " selectable custom-aircraft alt spawns across " + addedAltsByUnitId.Count +
+                         " fixed-wing slots (carriers synced: " + carriersUpdated + ").");
+            }
+            return targetSpawners;
+        }
 
+        // Alternates belong to the original spawner, so team, flight and carrier stay with that slot.
+        private static Dictionary<int, List<int>> AppendAlternates(
+            List<UnitSpawner> targetSpawners, List<AircraftProfile> loadedProfiles, out int totalAltsAdded)
+        {
+            targetSpawners.Sort((a, b) => a.unitInstanceID.CompareTo(b.unitInstanceID));
+            addedAltFields = new ConditionalWeakTable<Dictionary<string, string>, AircraftProfile>();
             var addedAltsByUnitId = new Dictionary<int, List<int>>();
-            int adaptedSlotCount = 0;
-            int totalAltsAdded = 0;
+            totalAltsAdded = 0;
 
             foreach (UnitSpawner spawner in targetSpawners)
             {
@@ -130,19 +139,8 @@ namespace CustomAircraftAdapter
                 }
 
                 addedAltsByUnitId[spawner.unitInstanceID] = addedIndices;
-                adaptedSlotCount++;
             }
-
-            if (addedAltsByUnitId.Count > 0)
-            {
-                int carriersUpdated = SyncCarrierSpawnPoints(scenario, addedAltsByUnitId);
-                Main.Log("MP scenario '" + (scenario.scenarioName ?? "") + "': retained all " +
-                         targetSpawners.Count + " stock slots and added " + totalAltsAdded +
-                         " selectable custom-aircraft alt spawns across " + adaptedSlotCount +
-                         " fixed-wing slots (carriers synced: " + carriersUpdated + ").");
-            }
-
-            return targetSpawners;
+            return addedAltsByUnitId;
         }
 
         public static void EnforceUnrestrictedEquipment(VTScenario scenarioOverride = null)
@@ -346,7 +344,7 @@ namespace CustomAircraftAdapter
 
         private static List<Dictionary<string, string>> CollectExistingAltFields(UnitSpawner spawner)
         {
-            if (spawner == null || spawner.alternateSpawns == null || spawner.alternateSpawns.Count == 0)
+            if (spawner.alternateSpawns == null || spawner.alternateSpawns.Count == 0)
                 return null;
 
             var list = new List<Dictionary<string, string>>(spawner.alternateSpawns.Count);

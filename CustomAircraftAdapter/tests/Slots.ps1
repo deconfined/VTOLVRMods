@@ -96,6 +96,65 @@ if ($altFields['vehicle'] -ne 'F-16' -or
     throw 'BuildAlternateFields produced unexpected field values.'
 }
 
+# Open Conflict has 24 slots per side. Alternate indices are per spawner, not per team.
+$append = $type.GetMethod('AppendAlternates', $flags)
+$donors = [Collections.Generic.List[UnitSpawner]]::new()
+$loaded = [Activator]::CreateInstance($append.GetParameters()[1].ParameterType)
+foreach ($profile in $profiles) { $loaded.Add($profile) }
+$idField = [UnitSpawner].GetField('_unitInstanceID', 'NonPublic,Instance')
+$sideType = [UnitSpawner].GetField('team').FieldType
+foreach ($id in 48..1) {
+    $slot = [Runtime.Serialization.FormatterServices]::GetUninitializedObject([UnitSpawner])
+    $idField.SetValue($slot, $id)
+    $side = if ($id % 2) { 'Allied' } else { 'Enemy' }
+    $slot.team = [Enum]::Parse($sideType, $side)
+    $slot.unitFields = [Collections.Generic.Dictionary[string,string]]::new()
+    $slot.unitFields['unitGroup'] = "${side}:Alpha"
+    $slot.unitFields['equipment'] = 'original;'
+    $slot.unitFields['vehicle'] = if ($id -gt 46) { 'AH-94' } else { 'F/A-26B' }
+    $slot.onCarrier = $id -le 2
+    if ($id -eq 2) {
+        $existing = [UnitSpawner+AlternateSpawn]::new()
+        $existing.unitFields['vehicle'] = 'F-16'
+        $existing.unitFields['equipment'] = 'restricted;'
+        $slot.alternateSpawns = [Collections.Generic.List[UnitSpawner+AlternateSpawn]]::new()
+        $slot.alternateSpawns.Add($existing)
+    }
+    $donors.Add($slot)
+}
+$arguments = [object[]]($donors.PSObject.BaseObject, $loaded.PSObject.BaseObject, 0)
+$indices = $append.Invoke($null, $arguments)
+if ($donors.Count -ne 48 -or $indices.Count -ne 46 -or $arguments[2] -ne 137) {
+    throw 'Mixed-team mission lost slots or did not append the missing aircraft on both sides.'
+}
+foreach ($slot in $donors) {
+    $id = $slot.unitInstanceID
+    $side = if ($id % 2) { 'Allied' } else { 'Enemy' }
+    if ($slot.team.ToString() -ne $side -or $slot.unitFields['equipment'] -ne 'original;') {
+        throw "Changed team or stock equipment on slot $id"
+    }
+    if ($id -gt 46) {
+        if ($slot.alternateSpawns -or $slot.unitFields['vehicle'] -ne 'AH-94') { throw "Helicopter slot $id changed" }
+        continue
+    }
+    if ($slot.unitFields['vehicle'] -ne 'F/A-26B' -or !$slot.mpSelectEnabled -or $slot.alternateSpawns.Count -ne 3) {
+        throw "Missing vanilla or alternate selection on $side slot $id"
+    }
+    $vehicles = ($slot.alternateSpawns | ForEach-Object { $_.unitFields['vehicle'] }) -join ','
+    $wanted = if ($id -eq 2) { 'F-16,F-22A,A-10D' } else { 'F-22A,F-16,A-10D' }
+    if ($vehicles -ne $wanted) { throw "Wrong alternate order on slot ${id}: $vehicles" }
+    foreach ($index in $indices[$id]) {
+        $alt = $slot.alternateSpawns[$index]
+        if ($alt.unitFields['unitGroup'] -ne "${side}:Alpha" -or $alt.onCarrier -ne $slot.onCarrier -or
+            $alt.weight -ne 0 -or !$alt.mpSelectEnabled) { throw "Bad alternate on $side slot $id" }
+    }
+}
+if ($existing.unitFields['equipment'] -ne 'restricted;' -or
+    $syncCarrier.Invoke($null, [object[]]('0:1;1:2:-1:0;', $indices)) -ne '0:1:-1:0:1:2;1:2:-1:0:1:2;') {
+    throw 'Two-sided carrier selection changed an authored alternate or mixed up bay indices.'
+}
+$type.GetMethod('Cleanup').Invoke($null, @())
+
 # Carrier spawn sync: bays hosting base spawn (-1, implicit or explicit) get new alt indices appended;
 # alt-only bays and unrelated bays stay untouched.
 $addedByUnit = [Collections.Generic.Dictionary[int, Collections.Generic.List[int]]]::new()

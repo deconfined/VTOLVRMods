@@ -17,6 +17,10 @@ All aircraft models, cockpits, textures, audio, and original custom aircraft sys
 
 You only need to subscribe to the aircraft you want to fly; the adapter detects and patches whichever ones are loaded.
 
+## Multiplayer aircraft selection
+
+In PvE, PvP and PvPvE, join an eligible fixed-wing slot on either team and use **Select Spawn** in the briefing room. The original aircraft stays the default. Custom alternatives inherit the slot's team, flight and carrier position; existing alternate aircraft and helicopter slots stay intact. The host and clients should load the same aircraft mods so their choices match.
+
 ## Companion Realism Mods (Optional Layer 2)
 
 - **[F-22A Realism & Loadout Expansion (3854414769)](https://steamcommunity.com/sharedfiles/filedetails/?id=3854414769)**
