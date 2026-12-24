@@ -11,6 +11,7 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
 }
 
 [void][Reflection.Assembly]::LoadFrom((Join-Path $Managed 'UnityEngine.CoreModule.dll'))
+[void][Reflection.Assembly]::LoadFrom((Join-Path $Managed 'UnityEngine.TextRenderingModule.dll'))
 [void][Reflection.Assembly]::LoadFrom((Join-Path $Managed 'Assembly-CSharp.dll'))
 $mod = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $ModPath).Path)
 
@@ -282,6 +283,81 @@ foreach ($case in @(
 Assert-True ($fmtHudEw.Invoke($null, @('XMIT', '', 1)) -eq 'EW XMIT') 'HUD EW falls back cleanly without symbol'
 Assert-True ($fmtHudEw.Invoke($null, @('POD', '', 1)) -eq 'EW POD') 'A GPS point without a radar symbol still shows pod transmission'
 
+# f16.cal: the centre display puts the side keys closest to the page centre.
+# Its inner label anchors are +/-48.19; Vera Mono advances 0.602 em and the
+# game adds four raster pixels to the key background on a label refresh.
+$bezel = $mod.GetType('F16RealismMod.F16MfdBezel', $true)
+$osbSize = [Math]::Round(30 * $bezel.GetField('CompactOsbFontScale', $staticFlags).GetRawConstantValue())
+$table = $mod.GetType('F16RealismMod.ViperMfdTable', $true)
+$contentWidth = $table.GetField('Width', $staticFlags).GetRawConstantValue()
+$dataSize = $table.GetField('DataSize', $staticFlags).GetRawConstantValue()
+$headingSize = $table.GetField('HeaderSize', $staticFlags).GetRawConstantValue()
+$txCols = $table.GetField('Transmitters', $staticFlags).GetValue($null)
+$drwrCols = $table.GetField('Threats', $staticFlags).GetValue($null)
+$buttonLabel = $ew.GetMethod('WaveformButton', $staticFlags)
+$channel = $ew.GetMethod('ChannelLabel', $staticFlags)
+$symbol = $ew.GetMethod('DisplaySymbol', $staticFlags)
+$bandName = $ew.GetMethod('BandLabel', $staticFlags)
+$jamKey = $ew.GetField('JamButtonLabel', $staticFlags).GetRawConstantValue()
+foreach ($wave in $txDrfm, $txNoise) {
+    foreach ($index in 0,1) {
+        $key = $buttonLabel.Invoke($null, @($index, $wave))
+        $expectedMode = if ($wave -eq $txDrfm) { 'DF' } else { 'NS' }
+        Assert-True ($key -ceq "T$($index+1):$expectedMode") "EW key must show the correct channel and waveform: $key"
+        foreach ($legend in $key,$jamKey,'XMIT*','START','NOISE') {
+            $gap = 48.19 - (4 + $legend.Length * 0.602 * $osbSize) * 0.174 - ($contentWidth + 1.5) / 2
+            Assert-True ($gap -gt 2) "MFD key $legend intrudes into the EW/POD readout"
+        }
+    }
+}
+
+function Assert-EwCells($cols, [string[]]$values) {
+    $edge = -$contentWidth / 2
+    for ($colIndex = 0; $colIndex -lt $values.Length; $colIndex++) {
+        $col = $cols[$colIndex]
+        $left = $col.GetType().GetField('Left', $instFlags).GetValue($col)
+        $right = $col.GetType().GetField('Right', $instFlags).GetValue($col)
+        $title = $col.GetType().GetField('Title', $instFlags).GetValue($col)
+        $value = $values[$colIndex]
+        Assert-True ($left -ge $edge -and $right -le $contentWidth / 2) "Column $title encroaches on a neighbouring column or bezel"
+        Assert-True ($title.Length * $headingSize * 0.61 -lt $right - $left) "EW heading $title wraps"
+        Assert-True ($value.Length * $dataSize * 0.61 -lt $right - $left) "EW value $value wraps in $title"
+        $edge = $right + 1
+    }
+}
+$longSymbol = $symbol.Invoke($null, @('Long radar name'))
+Assert-True ($longSymbol -ceq 'Long rad' -and $symbol.Invoke($null, @( $null )) -ceq '---') 'Long or empty targets must stay in their own field'
+foreach ($index in 0,1) {
+    $selected = $channel.Invoke($null, @($index, $true))
+    $idle = $channel.Invoke($null, @($index, $false))
+    Assert-True ($selected -ceq ">$($index+1)" -and $idle -ceq "$($index+1)") 'Wrong selected pod transmitter'
+    foreach ($band in $bandLow,$bandMid,$bandHigh) {
+        $bandText = $bandName.Invoke($null, @($band))
+        Assert-EwCells $txCols @($selected, 'XMIT', 'NOISE', $bandText, $longSymbol)
+        Assert-EwCells $txCols @($idle, 'WARM', 'DRFM', $bandText, '---')
+        Assert-EwCells $drwrCols @('4', $longSymbol, $bandText, '1000', 'LOCK')
+    }
+}
+$threatY = $table.GetField('FirstThreatY', $staticFlags).GetRawConstantValue()
+$threatPitch = $table.GetField('ThreatPitch', $staticFlags).GetRawConstantValue()
+$threatLimit = $table.GetField('ThreatLimit', $staticFlags).GetRawConstantValue()
+$rowHeight = $table.GetField('RowHeight', $staticFlags).GetRawConstantValue()
+$podOffset = $table.GetField('PodOffset', $staticFlags).GetRawConstantValue()
+Assert-True ($threatPitch -gt $rowHeight -and $rowHeight -ge $dataSize * 1.17) 'Adjacent threat records collide vertically'
+Assert-True ($threatY - ($threatLimit - 1) * $threatPitch - $rowHeight / 2 -gt -42) 'Fourth threat reaches the lower bezel'
+Assert-True ($threatY + $podOffset + $rowHeight / 2 -lt 0) 'No-pod threat rows overlap internal transmitters'
+
+$column = $mod.GetType('F16RealismMod.ViperHudColumn', $true)
+$ewY = $column.GetField('EwY', $staticFlags).GetRawConstantValue()
+$targetY = $column.GetField('TargetY', $staticFlags).GetRawConstantValue()
+$height = $column.GetField('RowHeight', $staticFlags).GetRawConstantValue()
+$fontSize = $column.GetField('FontSize', $staticFlags).GetRawConstantValue()
+$width = $column.GetField('Width', $staticFlags).GetRawConstantValue()
+$longEw = $fmtHudEw.Invoke($null, @('BOTH', 'SA-123456', 4))
+Assert-True ($fontSize * 1.17 -le $height -and $longEw.Length * $fontSize * 0.61 -lt $width) 'Full EW indication must fit one HUD row'
+Assert-True ($ewY + $height/2 -lt 162 -and $ewY - $targetY -gt $height -and $targetY - $height/2 -gt 98.2) 'EW and target rows must clear native ammo and speed plus each other'
+Write-Host 'F16 EW, POD and HUD label clearance passed.'
+
 $podType = $mod.GetType('F16RealismMod.ViperPodControl', $true)
 $podControl = [Activator]::CreateInstance($podType)
 $native = $podType.GetProperty('NativeProgram', $instFlags)
@@ -498,6 +574,90 @@ Assert-True ($pickTrack.Invoke($pool, @($groundPos)) -eq -1) 'Dropped contacts c
 Assert-True ($pickTrack.Invoke($pool, @($airPos)) -eq 65) 'Reused slot selects its new track'
 Write-Output 'F16 TSD mixed tracks and ALL / AIR / GND / ALL transitions passed.'
 
+# Fixed strips must clear the scope mask, HOME/SOI and the highest bottom key.
+$tsdRows = $mod.GetType('F16RealismMod.ViperTsdReadout', $true)
+$labels = $mod.GetType('F16RealismMod.ViperTsdLabels', $true)
+$headerY = $tsdRows.GetField('StatusY',$staticFlags).GetRawConstantValue()
+$detailY = $tsdRows.GetField('DetailY',$staticFlags).GetRawConstantValue()
+$stripHalf = $tsdRows.GetField('StripHeight',$staticFlags).GetRawConstantValue() / 2
+$halfScope = $labels.GetField('Height',$staticFlags).GetRawConstantValue() / 2
+Assert-True ($headerY - $stripHalf -gt 2.5 + $halfScope) 'TSD status overlaps top of scope'
+Assert-True ($detailY + $stripHalf -lt 2.5 - $halfScope -and $detailY - $stripHalf -gt -41.45) 'Track data overlaps scope or CPD buttons'
+function Assert-TsdStrip([string]$name,[string[]]$data,[double]$leftEdge,[double]$rightEdge) {
+    $cols = $tsdRows.GetField($name,$staticFlags).GetValue($null)
+    $sizeName = if ($name -eq 'Status') { 'StatusSize' } else { 'DetailSize' }
+    $pt = $tsdRows.GetField($sizeName,$staticFlags).GetRawConstantValue()
+    $edge = $leftEdge
+    for ($i = 0; $i -lt $data.Length; $i++) {
+        $column = $cols[$i]
+        $l = $column.GetType().GetField('Left',$instFlags).GetValue($column)
+        $r = $column.GetType().GetField('Right',$instFlags).GetValue($column)
+        Assert-True ($l -ge $edge -and $r -le $rightEdge) "$name field $i crosses a divider or bezel"
+        Assert-True ($data[$i].Length * .61 * $pt -lt $r - $l) "$name field $($data[$i]) wraps"
+        $edge = $r + 1
+    }
+}
+$scaleLabel = $tsdRows.GetMethod('ScaleLabel',$staticFlags)
+$trackRange = $tsdRows.GetMethod('TrackRange',$staticFlags)
+$identity = $tsdRows.GetMethod('Identity',$staticFlags)
+$bearing = $tsdRows.GetMethod('Bearing',$staticFlags)
+$longName = $identity.Invoke($null,@('  long radar designation ', 'fallback'))
+Assert-True ($longName -ceq 'LONG RADAR' -and $identity.Invoke($null,@(' ', 'ASF-30')) -ceq 'ASF-30') 'Track identities must fit or fall back to the actor label'
+Assert-True ($identity.Invoke($null,@($null,$null)) -ceq 'UNK') 'Unidentified track needs a non-empty field'
+Assert-True ($bearing.Invoke($null,@([UnityEngine.Vector3]::new(-1,0,1000))) -ceq '000°') 'Just west of north must not round to 360'
+Assert-True ($bearing.Invoke($null,@([UnityEngine.Vector3]::new(-1,0,0))) -ceq '270°') 'West must be displayed as a three-digit bearing'
+foreach ($case in @(
+    @('NautMiles', 40000, 'RNG 21.6NM', '21.60NM'),
+    @('Meters', 120000, 'RNG 120KM', '120.00KM'),
+    @('Feet', 120000, 'RNG 394KFT', '393701FT'),
+    @('Miles', 80000, 'RNG 49.7MI', '49.71MI')
+)) {
+    $unit = [Enum]::Parse([MeasurementManager+DistanceModes],$case[0])
+    $scale = $scaleLabel.Invoke($null,@([single]$case[1],$unit))
+    $slant = $trackRange.Invoke($null,@([single]$case[1],$unit))
+    Assert-True ($scale -ceq $case[2] -and $slant -ceq $case[3]) "Bad TSD scale or range: $scale / $slant"
+    Assert-TsdStrip 'Status' @($scale,'L16','LPI+','IR+','EW:XMIT') -26.5 28
+    Assert-TsdStrip 'Detail' @($longName,'359°',$slant,'-10K','M1.3','DRWR') -38 38
+}
+Assert-True ($trackRange.Invoke($null,@([single]5000,[MeasurementManager+DistanceModes]::Meters)) -ceq '5000M') 'Short metric target range must remain in metres'
+Assert-True ($trackRange.Invoke($null,@([single]304.8,[MeasurementManager+DistanceModes]::Miles)) -ceq '1000FT') 'Sub-mile target range must remain in feet'
+Assert-TsdStrip 'Summary' @('TRKS 125','AIR 105','GND 20','SOI ACT') -38 38
+
+# Reuse the same annotation map as contacts move, overlap and leave the scope.
+$map = [Activator]::CreateInstance($labels)
+$reserve = $labels.GetMethod('Reserve',$instFlags)
+$place = $labels.GetMethod('TryPlace',$instFlags)
+$resetLabels = $labels.GetMethod('Clear',$instFlags)
+$origin = [UnityEngine.Vector2]::zero
+$trial = [object[]]@($origin,3,[single]3.5,$origin)
+$reserve.Invoke($map,@($origin,[single]3.5,[single]3.5))
+$reserve.Invoke($map,@([UnityEngine.Vector2]::new(0,-6),[single]2.5,[single]2.5))
+Assert-True ($place.Invoke($map,$trial) -and $trial[3].y -gt 3.5) 'A neighbouring symbol below a selection must move its tag above the box'
+Assert-True ($place.Invoke($map,$trial) -and $trial[3].x -gt 3.5) 'A second label cannot cover a previously placed one'
+$reserve.Invoke($map,@($origin,[single]20,[single]20))
+Assert-True (!$place.Invoke($map,$trial)) 'No room: omit the tag rather than obscuring a symbol'
+$resetLabels.Invoke($map,$null)
+Assert-True ($place.Invoke($map,$trial) -and $trial[3].y -lt -3.5) 'Labels must return when the neighbouring tracks leave'
+foreach ($x in -38,38) {
+    foreach ($y in -37,37) {
+        $resetLabels.Invoke($map,$null)
+        $trial[0] = [UnityEngine.Vector2]::new($x,$y)
+        $reserve.Invoke($map,@($trial[0],[single]3.5,[single]3.5))
+        Assert-True ($place.Invoke($map,$trial)) "Missing corner label at $x,$y"
+        Assert-True ([Math]::Abs($x+$trial[3].x)+2.5 -lt 38.5 -and [Math]::Abs($y+$trial[3].y)+1.6 -lt 38) 'Corner label would be clipped'
+    }
+}
+$placeRing = $labels.GetMethod('TryPlaceRing',$instFlags)
+$resetLabels.Invoke($map,$null)
+$reserve.Invoke($map,@([UnityEngine.Vector2]::new(-3.5,8),[single]2.5,[single]2.5))
+$ringArgs = [object[]]@([single]-12,[single]21.5,2,$origin)
+Assert-True ($placeRing.Invoke($map,$ringArgs) -and $ringArgs[3].x -gt 0) 'Inner range digits must move clear of a contact at the default location'
+$radiusFromOwnship = ($ringArgs[3] - [UnityEngine.Vector2]::new(0,-12)).magnitude
+Assert-True ($radiusFromOwnship -lt 19 -and $radiusFromOwnship -gt 15) 'Range digits must stay just inside their associated ring'
+$reserve.Invoke($map,@($origin,[single]40,[single]40))
+Assert-True (!$placeRing.Invoke($map,$ringArgs)) 'No space on the ring: do not obscure an existing mark'
+Write-Output 'F16 TSD field clearances, units, bearings and crowded label placement passed.'
+
 # Sensor fusion source tag precedence: AESA > TGP > IRST > L16 > DRWR > RWR
 $fmtSrc = $hsd.GetMethod('FormatSourceTag', $staticFlags)
 $dsType = [TacticalSituationController].GetNestedType('DataSources')
@@ -537,7 +697,7 @@ $c2 = [object[]]@(
 Assert-True ([bool]$colCue.Invoke($null, $c2)) 'Off-HUD masked cue valid'
 Assert-True ([bool]$c2[10]) 'Off-HUD masked cue clamped to HUD edge'
 
-# 3. Block 70 split HUD right-margin block + off-boresight Option-2 micro-tag
+# 3. Block 70 right-aligned source/range row + off-boresight micro-tag
 $fmtRight = $hsd.GetMethod('FormatHudRightBlockText', $staticFlags)
 $fmtMicro = $hsd.GetMethod('FormatOffBoresightMicroTag', $staticFlags)
 $isOffBore = $hsd.GetMethod('IsTargetOffHudBoresight', $staticFlags)

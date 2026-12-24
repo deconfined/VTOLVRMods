@@ -1,0 +1,8 @@
+v2.1.3 — Clearer TSD, EW and HUD displays
+
+- The TSD now keeps sensor status in fixed columns. RNG shows the distance to the outer ring, not the selected contact.
+- Select a track to see its identity, bearing, range, altitude, Mach and sensor source in the bottom strip. Clear the selection to see visible air and surface contact counts and SOI status.
+- Track labels and range numbers move around nearby symbols. When space runs out, the selected track gets priority and contacts remain selectable even if their labels are hidden.
+- The EW and POD pages now line up transmitter status, waveform, band and target in columns. The POD page highlights the selected transmitter and distinguishes power, warm-up and transmit inhibit states.
+- The EW threat list now aligns emitter, band, range and lock status, and shows how many threats are displayed when the list is full.
+- Shorter button labels leave more room for page data. EW and target readouts have separate lines on the upper-left HUD.

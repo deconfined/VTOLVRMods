@@ -4,6 +4,7 @@ using System.Reflection;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.Events;
+using UnityEngine.UI;
 
 namespace F16RealismMod
 {
@@ -112,6 +113,43 @@ namespace F16RealismMod
                     return texts[i].font;
             }
             return Resources.GetBuiltinResource<Font>("Arial.ttf");
+        }
+    }
+
+    internal static class ViperHudColumn
+    {
+        // The stock ammo line is centred at y=181; the speed box reaches y=98.
+        // Match the weapon label's right edge, not the middle of its 144-unit rect.
+        internal const float RightEdge = -259f;
+        internal const float EwY = 148f;
+        internal const float TargetY = 119f;
+        internal const int FontSize = 22;
+        internal const float RowHeight = 26f;
+        internal const float Width = 216f;
+
+        internal static Text Create(Transform hud, string name, float y)
+        {
+            var vector = hud.Find("VelocityVector")?.GetComponent<Image>();
+            var source = hud.Find("CollisionWarning/Text")?.GetComponent<Text>() ?? hud.GetComponentInChildren<Text>(true);
+            var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+            go.layer = hud.gameObject.layer;
+            go.SetActive(false);
+            var label = go.GetComponent<Text>();
+            var rt = label.rectTransform;
+            rt.SetParent(hud, false);
+            rt.pivot = new Vector2(1f, 0.5f);
+            rt.anchoredPosition = new Vector2(RightEdge, y);
+            rt.sizeDelta = new Vector2(Width, RowHeight);
+            label.font = source != null ? source.font : F16VehicleUtil.FindCockpitFont(hud);
+            label.material = vector != null ? vector.material : source?.material;
+            label.color = vector != null ? vector.color : new Color(0.15f, 1f, 0.25f, 0.95f);
+            label.fontSize = FontSize;
+            label.alignment = TextAnchor.MiddleRight;
+            label.supportRichText = false;
+            label.horizontalOverflow = HorizontalWrapMode.Overflow;
+            label.verticalOverflow = VerticalWrapMode.Overflow;
+            label.raycastTarget = false;
+            return label;
         }
     }
 
@@ -239,11 +277,14 @@ namespace F16RealismMod
         private readonly MFDManager manager;
         private readonly MFDPage page;
         private readonly string pageName;
+        private readonly F16MfdBezel bezel = new F16MfdBezel();
         private readonly List<F16PageButton> homeButtons = new List<F16PageButton>();
         private readonly List<Action> unbindListeners = new List<Action>();
         private bool restored;
 
         internal MFDPage Page => page;
+
+        private void FitBezel() => bezel.Apply(page.mfd);
 
         // A subpage needs registration and a stable page index, but no HOME shortcut.
         internal F16RegisteredMfdPage(MFDManager manager, MFDPage page)
@@ -259,6 +300,8 @@ namespace F16RealismMod
 
             manager.EnsureReady();
             page.manager = manager;
+            page.OnActivatePage.AddListener(FitBezel);
+            page.OnDeactivatePage.AddListener(bezel.Restore);
 
             if (manager.mfdPages != null && !manager.mfdPages.Contains(page))
             {
@@ -323,6 +366,13 @@ namespace F16RealismMod
         {
             if (restored) return;
             restored = true;
+
+            if (page != null)
+            {
+                page.OnActivatePage.RemoveListener(FitBezel);
+                page.OnDeactivatePage.RemoveListener(bezel.Restore);
+            }
+            bezel.Restore();
 
             if (manager != null && manager.mfds != null && page != null)
             {

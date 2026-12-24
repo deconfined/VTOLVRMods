@@ -28,7 +28,16 @@ The F-16's center vertical pedestal display ([b]Tall_MFD[/b]) works like the rea
 [*][b]Make TSD SOI[/b] (press [b]SOI[/b] on T5 or use your SOI switch), then slew the white diamond cursor with the thumbstick and [b]click thumbstick[/b] to select any contact.
 [*][b]Multi-Sensor Fusion:[/b] Correlates APG-83 A/A tracks, GND SAR/GMTI contacts, Viper Shield Digital RWR emitters, Sniper XR TGP locks, Legion Pod IRST21 passive tracks, GPS waypoints, and Link-16 datalink contacts onto one picture.
 [*][b]Strict Source Priority:[/b] [b]AESA > TGP > IRST > L16 > DRWR > RWR[/b]. If both your AESA radar and Legion Pod IRST21 track the same bandit, it displays as [b]AESA[/b] (higher-fidelity 3D range/Doppler) and automatically hands off to [b]IRST[/b] if radar drops or you go EMCON.
-[*][b]Clean Block 70 HUD & JHMCS Cueing:[/b] Selecting a target on the TSD projects a clean collimated targeting diamond on the HUD with zero floating text clutter inside the HUD glass — source and range (e.g. [b]AESA 21NM[/b] or [b]IRST 4.2NM[/b]) appear right-aligned cleanly in the upper-left HUD column below weapon ammo (above airspeed). When looking off-boresight in JHMCS outside the HUD glass, a compact micro-tag ([b]A 21[/b], [b]I 4.2[/b], [b]L 32[/b]) appears tucked neatly beneath the diamond.
+[*][b]HUD & JHMCS:[/b] Select a track on the TSD to display its diamond. Look below the weapon count for EW transmission status and the next line for target source and range (e.g. [b]AESA 21NM[/b]). Off the HUD glass, JHMCS shows a compact tag (e.g. [b]I 4.2[/b]) beneath the diamond.
+[*][b]Launched weapons (Radar Guidance Realism):[/b] Look below the angle-of-attack readout. On the JATM and Malice, [b]P2[/b] means the second motor pulse is still in reserve. An asterisk beside the guidance mode (e.g. [b]ACT*[/b]) means it is burning. Both markers disappear after burnout.
+[/list]
+
+[b]Reading the TSD:[/b]
+[list]
+[*]Top strip: RNG shows the range to the outer ring, not the selected target. Next are Link 16, LPI, IRST and EW transmission source. LPI+ is on, LPI- is off. IR+ is active, IR- is standby and -- means no Legion Pod.
+[*]No selection: the bottom strip counts visible tracks, air contacts (including missiles) and surface contacts (including ships), then shows SOI status.
+[*]Selected track: read left to right for identity, bearing, slant range, altitude in thousands of feet, Mach and sensor source. A cyan identity marks a friendly.
+[*]Track tags move around nearby symbols. When space runs out, only the text is hidden. The contact stays selectable at its symbol.
 [/list]
 
 [b]TSD Button Layout:[/b]
@@ -81,9 +90,10 @@ Built directly into the Block 70/72 airframe — [b]no external jamming pod requ
   [*]Physical left-dash [b]ECM XMIT[/b] green lamp lights up.
   [*]Without a pod the HUD shows [b]EW XMIT[/b] and the TSD shows [b]EW:XMIT[/b]. With the pod fitted, [b]INT[/b], [b]POD[/b] or [b]BOTH[/b] identifies the transmitting system. A + after the HUD target symbol means multiple channels are active.
   [*]The green dash lamp covers both systems. [b]EW:RDY[/b] on the TSD means neither is transmitting.
-  [*]Open [b]MFDHome -> T3 (EW)[/b] to see live TX1/TX2 target assignments and ranked DRWR threats.
+  [*]Open [b]MFDHome -> T3 (EW)[/b]. Read across each transmitter row for state, waveform, band and target. The cyan pair belongs to Viper Shield. The amber pair below ALQ-184 belongs to the pod. Green XMIT means that channel is transmitting.
+  [*]The DRWR table shows up to four ranked threats. Read across for emitter, band, range in kilometres and LOCK or TRK.
   [/list]
-[*][b]EW Page Controls:[/b] [b]L1[/b] cycles mode (DRFM / A-SAM / A-AIR / MAN / STBY) | [b]L2[/b] Viper Shield and AUTO pod consent | [b]L3 / L4[/b] preferred TX1/TX2 waveform | [b]R1[/b] Jam TSD track | [b]R2[/b] Stop both systems and inhibit transmission.
+[*][b]EW Page Controls:[/b] [b]L1[/b] cycles mode (DRFM / A-SAM / A-AIR / MAN / STBY) | [b]L2[/b] Viper Shield and AUTO pod consent | [b]L3 / L4[/b] preferred TX1/TX2 waveform (DF = DRFM, NS = NOISE) | [b]R1[/b] Jam TSD track | [b]R2[/b] Stop both systems and inhibit transmission.
 [/list]
 
 [b]Optional ALQ-184 (HP 6) — EW -> L5 POD[/b]
@@ -95,7 +105,7 @@ The pod has its own power and transmit consent. Coordination with Viper Shield i
 [*][b]For coordinated operation:[/b] Select AUTO, power the pod and check XMIT* on both pages. Use DRFM, A-SAM or A-AIR on EW. Viper Shield can hand mid/high-band contacts to the pod to free its own transmitters for low-band radars or contacts outside the pod's field of view.
 [*][b]Pilot priority:[/b] A running TSD JAM or EW JAM TSD assignment keeps its internal channel. AUTO uses the remaining channels and reassesses coverage if the pod loses power or consent, or a contact moves out of view.
 [*][b]L4 — PGM:[/b] Returns control to the original panel. Press again to cycle 1 SAM, 2 AIR and 3 RGPO. Moving the physical program switch also takes back control.
-[*][b]Direct control in MAN:[/b] R1 selects TX1 or TX2. B1 ARAD, B2 TSD, B3 TGP or B4 GPS assigns a target. Taking direct control stops the panel program on both channels. R2 changes waveform, R3 changes band, R4 starts or stops the selected channel, and R5 clears its target. Use NOISE for TGP and GPS.
+[*][b]Direct control in MAN:[/b] R1 selects TX1 or TX2. The highlighted row and arrow show the selected channel. B1 ARAD, B2 TSD, B3 TGP or B4 GPS assigns a target. Taking direct control stops the panel program on both channels. R2 changes waveform, R3 changes band, R4 starts or stops the selected channel, and R5 clears its target. Use NOISE for TGP and GPS.
 [*][b]B5 — STOP:[/b] Inhibit the pod only, including during warm-up. Use L3 to rearm after startup. R2 STOP on the main EW page silences both systems. Neither STOP button switches off pod power.
 [/list]
 
@@ -165,7 +175,7 @@ Select GBU-53/B and cycle [b]EQUIP -> TARGET MODE[/b] (synced across all mounted
 [olist]
 [*]Equip [b]Legion Pod IRST21[/b] on HP 5 or HP 6 and [b]AIM-120D[/b].
 [*]Switch your APG-83 radar OFF (silent) or to [b]LPI+[/b], open [b]TSD[/b], and verify [b]L3 (IRST*)[/b] / [b]IR+[/b].
-[*]Wait for magenta [b]I[/b] contacts to populate on TSD, slew the SOI cursor onto a bandit, and press thumbstick to select it (clean diamond appears on HUD with [b]IRST[/b] range in the right-margin HUD block).
+[*]Wait for magenta [b]I[/b] contacts to populate on TSD, slew the SOI cursor onto a bandit, and press the thumbstick to select it. Look for the diamond and the [b]IRST[/b] range above the airspeed box.
 [*]Select [b]AIM-120D[/b] and fire on datalink guidance — the target gets zero STT spike until the missile's own seeker goes active.
 [/olist]
 

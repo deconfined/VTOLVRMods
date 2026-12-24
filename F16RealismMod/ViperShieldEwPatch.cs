@@ -156,6 +156,34 @@ namespace F16RealismMod
             return internalActive ? (hasPod ? "INT" : "XMIT") : "RDY";
         }
 
+        internal const string JamButtonLabel = "JAM TSD";
+
+        internal static string WaveformButton(int channel, RadarJammer.TransmitModes mode)
+        {
+            bool drfm = mode == RadarJammer.TransmitModes.DRFM;
+            return channel == 0 ? (drfm ? "T1:DF" : "T1:NS") : (drfm ? "T2:DF" : "T2:NS");
+        }
+
+        internal static string DisplaySymbol(string symbol)
+        {
+            if (string.IsNullOrEmpty(symbol)) return "---";
+            return symbol.Length > 8 ? symbol.Substring(0, 8) : symbol;
+        }
+
+        internal static string ChannelLabel(int index, bool selected) =>
+            index == 0 ? (selected ? ">1" : "1") : (selected ? ">2" : "2");
+
+        internal static string BandLabel(EMBands band)
+        {
+            switch (band)
+            {
+                case EMBands.Low: return "LOW";
+                case EMBands.Mid: return "MID";
+                case EMBands.High: return "HIGH";
+                default: return "-";
+            }
+        }
+
         internal static string FormatHudIndicator(string source, string primaryTargetSymbol, int activeTxCount)
         {
             if (activeTxCount == 0) return null;
@@ -255,11 +283,14 @@ namespace F16RealismMod
 
         // Dedicated EW MFD page
         private F16RegisteredMfdPage registeredEwPage;
-        private Text ewHeaderText;
-        private Text ewStatusText;
-        private Text ewTx0Text;
-        private Text ewTx1Text;
-        private Text ewThreatsText;
+        private Text ewMode, ewConsent, ewSource, ewHts;
+        private Text[] ewTx0, ewTx1, ewPodTx0, ewPodTx1;
+        private GameObject ewPodGroup;
+        private Text ewPodMode, ewPodStatus;
+        private RectTransform drwrGroup;
+        private GameObject drwrTable;
+        private Text drwrCount;
+        private readonly Text[][] drwrRows = new Text[ViperMfdTable.ThreatLimit][];
         private F16PageButton modeBtn, xmitBtn, tx0Btn, tx1Btn, jamSelBtn, stopAllBtn;
 
         // Cockpit forward-dash ECM XMIT lamp & collimated HUD annunciator
@@ -667,59 +698,8 @@ namespace F16RealismMod
                 }
                 if (collHud == null) return;
 
-                Material hudMat = null;
-                Color hudColor = new Color(0.15f, 1f, 0.25f, 0.95f);
-                Transform velVec = collHud.Find("VelocityVector");
-                if (velVec != null)
-                {
-                    Image vvImg = velVec.GetComponent<Image>();
-                    if (vvImg != null)
-                    {
-                        hudMat = vvImg.material;
-                        hudColor = vvImg.color;
-                    }
-                }
-
-                Font hudFont = null;
-                Transform cwTextTf = collHud.Find("CollisionWarning/Text");
-                if (cwTextTf != null)
-                {
-                    Text cwText = cwTextTf.GetComponent<Text>();
-                    if (cwText != null)
-                    {
-                        hudFont = cwText.font;
-                        if (hudMat == null) hudMat = cwText.material;
-                    }
-                }
-                if (hudFont == null)
-                {
-                    Text anyText = collHud.GetComponentInChildren<Text>(true);
-                    if (anyText != null) hudFont = anyText.font;
-                }
-
-                hudEwRoot = new GameObject("ViperShieldHudIndicator");
-                hudEwRoot.layer = collHud.gameObject.layer;
-                RectTransform rt = hudEwRoot.AddComponent<RectTransform>();
-                rt.SetParent(collHud, false);
-                // Upper-left HUD data column right-aligned directly below WeaponInfo/AmmoCount (-331, +181)
-                // and cleanly above F16_HudTargetDataBlock (-331, +119) and AirSpeed/Box top (+98).
-                rt.anchoredPosition = new Vector2(-331f, 148f);
-                rt.localPosition = new Vector3(-331f, 148f, 0f);
-                rt.localRotation = Quaternion.identity;
-                rt.localScale = Vector3.one;
-                rt.sizeDelta = new Vector2(144f, 30f);
-
-                hudEwText = hudEwRoot.AddComponent<Text>();
-                hudEwText.font = hudFont;
-                hudEwText.material = hudMat;
-                hudEwText.color = hudColor;
-                hudEwText.fontSize = 24;
-                hudEwText.alignment = TextAnchor.MiddleRight;
-                hudEwText.horizontalOverflow = HorizontalWrapMode.Overflow;
-                hudEwText.verticalOverflow = VerticalWrapMode.Overflow;
-                hudEwText.raycastTarget = false;
-                hudEwText.text = string.Empty;
-                hudEwRoot.SetActive(false);
+                hudEwText = ViperHudColumn.Create(collHud, "ViperShieldHudIndicator", ViperHudColumn.EwY);
+                hudEwRoot = hudEwText.gameObject;
             }
             catch (Exception ex)
             {
@@ -972,21 +952,47 @@ namespace F16RealismMod
 
             Font font = F16VehicleUtil.FindCockpitFont(localTf);
             MFDPage ewPage = CreateEwPage(mgr, "F16_ViperShield_EWPage", "ewShield");
-            var pageRt = ewPage.GetComponent<RectTransform>();
+            var view = new ViperMfdTable(ewPage.GetComponent<RectTransform>(), font);
+            view.Cell("Title", 40f, -30, 30, ViperMfdTable.Green, size: 3.6f).text = "AN/ALQ-254 VIPER SHIELD";
+            ewMode = view.Cell("Mode", 33f, -30, -19, Color.white, TextAnchor.MiddleLeft, 3f);
+            ewConsent = view.Cell("Consent", 33f, -17, -1, Color.white, size: 3f);
+            ewSource = view.Cell("Source", 33f, 1, 20, Color.white, size: 3f);
+            ewHts = view.Cell("HTS", 33f, 22, 30, ViperMfdTable.Green, TextAnchor.MiddleRight, 3f);
 
-            ewHeaderText = CreateEwLabel(pageRt, "Header", new Vector2(0f, 40f), new Vector2(64f, 7f), font, 3.4f, TextAnchor.MiddleCenter, new Color(0.25f, 1.0f, 0.45f, 1f));
-            ewHeaderText.text = "AN/ALQ-254 VIPER SHIELD";
+            view.Header(ViperMfdTable.Transmitters, 26.5f);
+            ewTx0 = view.Row(ViperMfdTable.Transmitters, 20.3f, ViperMfdTable.Cyan);
+            ewTx1 = view.Row(ViperMfdTable.Transmitters, 14.5f, ViperMfdTable.Cyan);
 
-            ewStatusText = CreateEwLabel(pageRt, "Status", new Vector2(0f, 30f), new Vector2(64f, 7f), font, 3.1f, TextAnchor.MiddleCenter, new Color(0.85f, 0.98f, 0.85f, 1f));
-            ewTx0Text = CreateEwLabel(pageRt, "Tx0", new Vector2(0f, 18f), new Vector2(64f, 9f), font, 3.0f, TextAnchor.MiddleLeft, new Color(0.30f, 0.95f, 1.0f, 1f));
-            ewTx1Text = CreateEwLabel(pageRt, "Tx1", new Vector2(0f, 6f), new Vector2(64f, 9f), font, 3.0f, TextAnchor.MiddleLeft, new Color(0.30f, 0.95f, 1.0f, 1f));
-            ewThreatsText = CreateEwLabel(pageRt, "Threats", new Vector2(0f, -18f), new Vector2(64f, 32f), font, 2.9f, TextAnchor.UpperLeft, new Color(1.0f, 0.78f, 0.25f, 1f));
+            var external = view.Group("ALQ184");
+            ewPodGroup = external.Root.gameObject;
+            external.Band("PodBand", 8f, ViperMfdTable.PodBand);
+            external.Cell("Pod", 8f, -30, -10, ViperMfdTable.Amber, TextAnchor.MiddleLeft).text = "ALQ-184";
+            ewPodMode = external.Cell("Control", 8f, -8, 8, ViperMfdTable.Amber);
+            ewPodStatus = external.Cell("Status", 8f, 10, 30, ViperMfdTable.Amber, TextAnchor.MiddleRight, 3f);
+            ewPodTx0 = external.Row(ViperMfdTable.Transmitters, 1.9f, ViperMfdTable.Amber);
+            ewPodTx1 = external.Row(ViperMfdTable.Transmitters, -3.9f, ViperMfdTable.Amber);
+
+            var drwr = view.Group("DRWR");
+            drwrGroup = drwr.Root;
+            drwr.Band("Rule", -7.3f, ViperMfdTable.Green, .24f);
+            drwr.Cell("Threats", -10.7f, -30, 7, ViperMfdTable.Heading, TextAnchor.MiddleLeft).text = "DRWR THREATS";
+            drwrCount = drwr.Cell("Count", -10.7f, 9, 30, ViperMfdTable.Green, TextAnchor.MiddleRight);
+            var tracks = drwr.Group("Tracks");
+            drwrTable = tracks.Root.gameObject;
+            tracks.Header(ViperMfdTable.Threats, -16.6f);
+            for (int i = 0; i < drwrRows.Length; i++)
+            {
+                var row = tracks.Row(ViperMfdTable.Threats, ViperMfdTable.FirstThreatY - i * ViperMfdTable.ThreatPitch,
+                    ViperMfdTable.Amber);
+                row[0].text = (i + 1).ToString();
+                drwrRows[i] = row;
+            }
 
             modeBtn = MakeEwBtn(ewPage, MFD.MFDButtons.L1, GetModeShortLabel(), "Cycle Viper Shield Mode", CycleMode);
             xmitBtn = MakeEwBtn(ewPage, MFD.MFDButtons.L2, masterXmitEnabled ? "XMIT*" : "XMIT-", "Master Jammer Consent ON/OFF", ToggleMasterXmit);
-            tx0Btn = MakeEwBtn(ewPage, MFD.MFDButtons.L3, "T1:" + tx0PreferredMode, "Toggle TX1 DRFM/NOISE", ToggleTx0Mode);
-            tx1Btn = MakeEwBtn(ewPage, MFD.MFDButtons.L4, "T2:" + tx1PreferredMode, "Toggle TX2 DRFM/NOISE", ToggleTx1Mode);
-            jamSelBtn = MakeEwBtn(ewPage, MFD.MFDButtons.R1, "JAM TSD", "Jam Selected TSD Track", JamSelectedTsdThreat);
+            tx0Btn = MakeEwBtn(ewPage, MFD.MFDButtons.L3, ViperShieldLogic.WaveformButton(0, tx0PreferredMode), "Toggle TX1 DRFM/NOISE", ToggleTx0Mode);
+            tx1Btn = MakeEwBtn(ewPage, MFD.MFDButtons.L4, ViperShieldLogic.WaveformButton(1, tx1PreferredMode), "Toggle TX2 DRFM/NOISE", ToggleTx1Mode);
+            jamSelBtn = MakeEwBtn(ewPage, MFD.MFDButtons.R1, ViperShieldLogic.JamButtonLabel, "Jam Selected TSD Track", JamSelectedTsdThreat);
             stopAllBtn = MakeEwBtn(ewPage, MFD.MFDButtons.R2, "STOP", "Stop All Jamming", StopAllJamming);
 
             ewPage.OnActivatePage.AddListener(RefreshEwPageDisplay);
@@ -1010,32 +1016,6 @@ namespace F16RealismMod
             return new F16PageButton(page, info);
         }
 
-        private static Text CreateEwLabel(RectTransform parent, string name, Vector2 pos, Vector2 size, Font font, float heightUnits, TextAnchor align, Color color)
-        {
-            const int rasterFontSize = 28;
-            float scale = Mathf.Clamp(heightUnits / rasterFontSize, 0.08f, 0.5f);
-
-            GameObject go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
-            go.layer = parent.gameObject.layer;
-            RectTransform rt = go.GetComponent<RectTransform>();
-            rt.SetParent(parent, false);
-            rt.anchoredPosition = pos;
-            rt.localPosition = new Vector3(pos.x, pos.y, 0f);
-            rt.localRotation = Quaternion.identity;
-            rt.localScale = new Vector3(scale, scale, 1f);
-            rt.sizeDelta = new Vector2(size.x / scale, size.y / scale);
-
-            Text t = go.GetComponent<Text>();
-            t.font = font;
-            t.fontSize = rasterFontSize;
-            t.alignment = align;
-            t.color = color;
-            t.horizontalOverflow = HorizontalWrapMode.Wrap;
-            t.verticalOverflow = VerticalWrapMode.Overflow;
-            t.raycastTarget = false;
-            return t;
-        }
-
         private string GetModeShortLabel()
         {
             switch (shieldMode)
@@ -1050,63 +1030,81 @@ namespace F16RealismMod
 
         private void RefreshEwButtons()
         {
-            if (modeBtn != null) { modeBtn.Button.label = GetModeShortLabel(); modeBtn.Refresh(); }
-            if (xmitBtn != null) { xmitBtn.Button.label = masterXmitEnabled ? "XMIT*" : "XMIT-"; xmitBtn.Refresh(); }
-            if (tx0Btn != null) { tx0Btn.Button.label = tx0PreferredMode == RadarJammer.TransmitModes.DRFM ? "T1:DF" : "T1:NS"; tx0Btn.Refresh(); }
-            if (tx1Btn != null) { tx1Btn.Button.label = tx1PreferredMode == RadarJammer.TransmitModes.DRFM ? "T2:DF" : "T2:NS"; tx1Btn.Refresh(); }
+            if (modeBtn == null) return;
+            SetLabel(modeBtn, GetModeShortLabel());
+            SetLabel(xmitBtn, masterXmitEnabled ? "XMIT*" : "XMIT-");
+            SetLabel(tx0Btn, ViperShieldLogic.WaveformButton(0, tx0PreferredMode));
+            SetLabel(tx1Btn, ViperShieldLogic.WaveformButton(1, tx1PreferredMode));
         }
 
         private void RefreshEwPageDisplay()
         {
-            if (ewStatusText == null) return;
-            string htsNote = HasHtsEquipped() ? " HTS+" : string.Empty;
-            ewStatusText.text = GetModeShortLabel() + "  XMIT:" + (masterXmitEnabled ? "ARM" : "INH") +
-                                (pod != null ? "  EW:" + TransmissionTag : "  APG83:SYNC") + htsNote;
+            if (ewMode == null) return;
+            ewMode.text = GetModeShortLabel();
+            ewConsent.text = masterXmitEnabled ? "XMIT ARM" : "XMIT INH";
+            ewSource.text = pod != null ? "EW:" + TransmissionTag : "APG83:SYNC";
+            ewHts.text = HasHtsEquipped() ? "HTS+" : "";
 
-            ewTx0Text.text = FormatTransmitterLine(internalJammer, 0);
-            ewTx1Text.text = FormatTransmitterLine(internalJammer, 1);
+            string idle = !masterXmitEnabled ? "INH" : shieldMode == ViperShieldMode.Standby ? "STBY" : "RDY";
+            SetTransmitterRow(ewTx0, internalJammer, 0, idle);
+            SetTransmitterRow(ewTx1, internalJammer, 1, idle);
 
-            if (ewThreatsText != null)
+            bool fitted = pod != null;
+            if (ewPodGroup.activeSelf != fitted)
             {
-                var sb = new System.Text.StringBuilder();
-                if (pod != null)
-                {
-                    sb.Append("POD ").Append(podControl.Label).Append("  ").Append(PodStatusLabel()).Append('\n');
-                    sb.Append(FormatTransmitterLine(pod, 0)).Append('\n');
-                    sb.Append(FormatTransmitterLine(pod, 1)).Append('\n');
-                }
-                sb.Append("DRWR THREATS:").Append(sortedThreats.Count == 0 ? " CLEAR" : "");
-                int max = Mathf.Min(sortedThreats.Count, 4);
-                for (int i = 0; i < max; i++)
-                {
-                    var th = sortedThreats[i];
-                    sb.Append('\n').Append(i + 1).Append(". ").Append(ContactSymbol(th.Contact))
-                      .Append(" [").Append(th.Band.ToString().ToUpperInvariant()).Append("] ")
-                      .Append(Mathf.RoundToInt(th.DistanceMeters / 1000f)).Append("km")
-                      .Append(th.IsLocked ? " *LOCK*" : " TRK");
-                }
-                ewThreatsText.text = sb.ToString();
+                ewPodGroup.SetActive(fitted);
+                drwrGroup.anchoredPosition = fitted ? Vector2.zero : new Vector2(0f, ViperMfdTable.PodOffset);
+            }
+            if (fitted)
+            {
+                ewPodMode.text = podControl.Label;
+                ewPodStatus.text = PodStatusLabel(out string podIdle);
+                SetTransmitterRow(ewPodTx0, pod, 0, podIdle);
+                SetTransmitterRow(ewPodTx1, pod, 1, podIdle);
+            }
+
+            int total = sortedThreats.Count;
+            int shown = Math.Min(total, drwrRows.Length);
+            drwrCount.text = total == 0 ? "CLEAR" : total > shown ? shown + " OF " + total : total.ToString();
+            drwrCount.color = total == 0 ? ViperMfdTable.Green : ViperMfdTable.Amber;
+            if (drwrTable.activeSelf != (shown > 0)) drwrTable.SetActive(shown > 0);
+            for (int i = 0; i < drwrRows.Length; i++)
+            {
+                var row = drwrRows[i];
+                if (row[0].enabled != (i < shown))
+                    foreach (var cell in row) cell.enabled = i < shown;
+                if (i >= shown) continue;
+                var threat = sortedThreats[i];
+                row[1].text = ViperShieldLogic.DisplaySymbol(ContactSymbol(threat.Contact));
+                row[2].text = ViperShieldLogic.BandLabel(threat.Band);
+                row[3].text = Mathf.RoundToInt(threat.DistanceMeters / 1000f).ToString();
+                row[4].text = threat.IsLocked ? "LOCK" : "TRK";
+                row[4].color = threat.IsLocked ? ViperMfdTable.Lock : ViperMfdTable.Amber;
             }
         }
 
-        private static string FormatTransmitterLine(RadarJammer jammer, int idx)
+        private static void SetTransmitterRow(Text[] row, RadarJammer jammer, int idx, string idle, bool selected = false)
         {
-            if (jammer == null || jammer.transmitters == null || idx >= jammer.transmitters.Length)
-                return "TX" + (idx + 1) + ": OFFLINE";
+            var tx = jammer != null && jammer.transmitters != null && idx < jammer.transmitters.Length
+                ? jammer.transmitters[idx] : null;
+            row[0].text = ViperShieldLogic.ChannelLabel(idx, selected);
+            bool active = tx != null && tx.isTransmitting;
+            row[1].text = active ? "XMIT" : tx == null ? "N/A" : idle;
+            row[1].color = active ? ViperMfdTable.Green : ViperMfdTable.Dim;
+            if (tx == null)
+            {
+                row[2].text = row[3].text = row[4].text = "---";
+                return;
+            }
 
-            RadarJammer.JTransmitter tx = jammer.transmitters[idx];
-            if (tx == null) return "TX" + (idx + 1) + ": OFFLINE";
-
-            string state = tx.isTransmitting ? "XMIT" : "RDY ";
             string tgt = tx.aradTarget != null
                 ? (string.IsNullOrEmpty(tx.aradTargetSymbol) ? tx.aradTarget.actorName : tx.aradTargetSymbol)
                 : (tx.tsdTarget != null && tx.tsdTarget.actor != null ? tx.tsdTarget.actor.actorName : "---");
             if (tx.targetMode == RadarJammer.JTransmitter.TargetModes.GPS || tx.targetMode == RadarJammer.JTransmitter.TargetModes.TGP)
                 tgt = tx.targetMode.ToString();
-            if (string.IsNullOrEmpty(tgt)) tgt = "---";
-            if (tgt.Length > 8) tgt = tgt.Substring(0, 8);
-            string band = jammer.CanJamBand(tx.emBand) ? tx.emBand.ToString().ToUpperInvariant() : "-";
-            return "TX" + (idx + 1) + " [" + state + "] " + tx.mode + " " + band + " > " + tgt;
+            row[2].text = tx.mode == RadarJammer.TransmitModes.DRFM ? "DRFM" : "NOISE";
+            row[3].text = jammer.CanJamBand(tx.emBand) ? ViperShieldLogic.BandLabel(tx.emBand) : "-";
+            row[4].text = ViperShieldLogic.DisplaySymbol(tgt);
         }
 
         internal void Shutdown()

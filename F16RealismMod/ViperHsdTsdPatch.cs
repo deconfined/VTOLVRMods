@@ -266,7 +266,7 @@ namespace F16RealismMod
         }
 
         /// <summary>
-        /// Right-margin fixed HUD data block readout (real F-16C/D Block 70 layout below altitude box),
+        /// Right-aligned target readout in the upper-left HUD column,
         /// e.g. "AESA 21NM" or "IRST 4.2NM".
         /// </summary>
         internal static string FormatHudRightBlockText(string srcTag, float distMeters, MeasurementManager.DistanceModes mode)
@@ -291,7 +291,7 @@ namespace F16RealismMod
         /// <summary>
         /// Returns true only when JHMCS visor is active (unmasked) and the cue direction lies outside
         /// the HUD combiner glass half-angle. Inside the HUD glass the diamond stays completely clean
-        /// because the fixed right-margin HUD block displays full source + range.
+        /// because the fixed HUD column displays full source + range.
         /// </summary>
         internal static bool IsTargetOffHudBoresight(Vector3 cueDir, Vector3 hudForward, bool isMasked, float hudHalfAngleDeg)
         {
@@ -345,35 +345,6 @@ namespace F16RealismMod
     {
         private const int InitialTrackIcons = 48;
         private const int MaxPooledGpsIcons = 16;
-        private const float CompactOsbFontScale = 0.67f;
-        private const float CompactOsbBgHeightScale = 0.72f;
-
-        private static readonly FieldInfo FiMfdButtonComps =
-            typeof(MFD).GetField("buttonComps", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-        private static readonly Type MfdButtonCompType =
-            typeof(MFD).GetNestedType("MFDButtonComp", BindingFlags.NonPublic | BindingFlags.Public);
-        private static readonly FieldInfo FiCompText =
-            MfdButtonCompType != null ? MfdButtonCompType.GetField("text", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null;
-        private static readonly FieldInfo FiCompSizeFitter =
-            MfdButtonCompType != null ? MfdButtonCompType.GetField("sizeFitter", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null;
-        private static readonly FieldInfo FiCompBgImage =
-            MfdButtonCompType != null ? MfdButtonCompType.GetField("bgImage", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null;
-
-        private struct SavedOsbVisual
-        {
-            internal Text Label;
-            internal ContentSizeFitter SizeFitter;
-            internal Image BgImage;
-            internal int OrigFontSize;
-            internal float OrigBgHeight;
-            internal bool Repositioned;
-            internal TextAnchor OrigAlignment;
-            internal Vector3 OrigLabelLocalPos;
-            internal Vector3 OrigBgLocalPos;
-            internal GameObject StemObj;
-            internal bool OrigStemActive;
-        }
-
         private sealed class TrackIconSlot
         {
             internal GameObject Root;
@@ -468,8 +439,8 @@ namespace F16RealismMod
         private RectTransform cursorRt;
         private RectTransform selectedRingRt;
         private RectTransform tgpSpiRt;
-        private Text topStatusText;
-        private Text bottomInfoText;
+        private ViperTsdReadout readout;
+        private readonly ViperTsdLabels labels = new ViperTsdLabels();
 
         private F16PageButton centerBtn, sarBtn, irstBtn, lockBtn, jamBtn;
         private F16PageButton rPlusBtn, rMinusBtn, desigBtn, clrBtn, soiBtn;
@@ -485,9 +456,6 @@ namespace F16RealismMod
         private bool hasAxisInput;
         private float gpsFlashUntil = -1f;
         private float nextRefreshTime;
-        private MFD lastHostMfd;
-        private MFD compactOsbHostMfd;
-        private readonly List<SavedOsbVisual> savedOsbVisuals = new List<SavedOsbVisual>(20);
         private float activeHalfW = 38.5f;
         private float activeHalfH = 38.0f;
         private float activeOwnY = -12.0f;
@@ -776,7 +744,7 @@ namespace F16RealismMod
             clipGo.layer = uiLayer;
             scopeClipRt = clipGo.GetComponent<RectTransform>();
             scopeClipRt.SetParent(pageRt, false);
-            scopeClipRt.sizeDelta = new Vector2(77f, 76f);
+            scopeClipRt.sizeDelta = new Vector2(ViperTsdLabels.Width, ViperTsdLabels.Height);
             scopeClipRt.anchoredPosition = new Vector2(0f, 2.5f);
             scopeClipRt.localPosition = new Vector3(0f, 2.5f, 0f);
 
@@ -785,8 +753,9 @@ namespace F16RealismMod
             ringOuterImg = ringOuterRt.GetComponent<Image>();
             ringInnerRt = CreateIconObj(scopeClipRt, "InnerRing", ringSprite, new Color(0.22f, 0.72f, 0.42f, 0.40f), new Vector2(39f, 39f));
 
-            ringInnerLbl = CreateSmallText(scopeClipRt, "InnerRngLbl", new Vector2(0f, 8f), new Vector2(18f, 4f), font, 2.3f, new Color(0.28f, 0.85f, 0.48f, 0.75f));
-            ringOuterLbl = CreateSmallText(scopeClipRt, "OuterRngLbl", new Vector2(0f, 26f), new Vector2(18f, 4f), font, 2.3f, new Color(0.28f, 0.85f, 0.48f, 0.75f));
+            Color scaleColor = new Color(.32f, .88f, .52f, .9f);
+            ringInnerLbl = CreateSmallText(scopeClipRt, "InnerRngLbl", Vector2.zero, new Vector2(8f, 4f), font, 2.5f, scaleColor);
+            ringOuterLbl = CreateSmallText(scopeClipRt, "OuterRngLbl", Vector2.zero, new Vector2(8f, 4f), font, 2.5f, scaleColor);
 
             radarConeLeftRt = CreateBarObj(scopeClipRt, "ScanConeL", new Color(0.20f, 0.88f, 0.48f, 0.24f), new Vector2(0.38f, 48f));
             radarConeLeftRt.pivot = new Vector2(0.5f, 0f);
@@ -823,10 +792,7 @@ namespace F16RealismMod
             cursorRt = CreateIconObj(scopeClipRt, "Cursor", diamondSprite, new Color(0.95f, 1.0f, 0.95f, 0.95f), new Vector2(3.8f, 3.8f));
             cursorRt.anchoredPosition = Vector2.zero;
 
-            // Top status bar sits cleanly between compact T1 (HOME) and T5 (SOI);
-            // Bottom info bar sits at y = -38.8 — cleanly ABOVE flush bottom row B1..B4 (y = -44.3).
-            topStatusText = CreateSmallText(pageRt, "TopBar", new Vector2(0f, 44.2f), new Vector2(68f, 5.0f), font, 2.55f, new Color(0.35f, 1.0f, 0.55f, 1f));
-            bottomInfoText = CreateSmallText(pageRt, "BottomBar", new Vector2(0f, -38.8f), new Vector2(72f, 5.0f), font, 2.55f, new Color(1.0f, 0.95f, 0.45f, 1f));
+            readout = new ViperTsdReadout(pageRt, font);
 
             // Configure MFDPage + SOI input hooks
             tsdPage = F16VehicleUtil.CreateRuntimeMfdPage(pageGo, "tsd", true);
@@ -834,7 +800,6 @@ namespace F16RealismMod
             tsdPage.OnInputAxisReleased.AddListener(OnTsdInputAxisReleased);
             tsdPage.OnInputButtonDown.AddListener(OnTsdCursorClick);
             tsdPage.OnActivatePage.AddListener(OnTsdActivated);
-            tsdPage.OnDeactivatePage.AddListener(OnTsdDeactivated);
 
             centerBtn = MakeBtn(tsdPage, MFD.MFDButtons.L1, depressedCenter ? "DEP" : "CNTR", "Toggle Depressed / Centered HSD", ToggleCenterMode);
             sarBtn = MakeBtn(tsdPage, MFD.MFDButtons.L2, "SAR*", "Toggle Interleaved APG-83 SAR/GMTI", ToggleSar);
@@ -990,61 +955,8 @@ namespace F16RealismMod
                     collHud = hudRadarLock.transform.parent;
                 if (collHud == null) return;
 
-                Material hudMat = null;
-                Color hudColor = new Color(0.15f, 1f, 0.25f, 0.95f);
-                Transform velVec = collHud.Find("VelocityVector");
-                if (velVec != null)
-                {
-                    Image vvImg = velVec.GetComponent<Image>();
-                    if (vvImg != null)
-                    {
-                        hudMat = vvImg.material;
-                        hudColor = vvImg.color;
-                    }
-                }
-
-                Font hudFont = null;
-                Transform cwTextTf = collHud.Find("CollisionWarning/Text");
-                if (cwTextTf != null)
-                {
-                    Text cwText = cwTextTf.GetComponent<Text>();
-                    if (cwText != null)
-                    {
-                        hudFont = cwText.font;
-                        if (hudMat == null) hudMat = cwText.material;
-                    }
-                }
-                if (hudFont == null)
-                {
-                    Text anyText = collHud.GetComponentInChildren<Text>(true);
-                    if (anyText != null) hudFont = anyText.font;
-                }
-
-                hudTargetDataRoot = new GameObject("F16_HudTargetDataBlock");
-                hudTargetDataRoot.layer = collHud.gameObject.layer;
-                RectTransform rt = hudTargetDataRoot.AddComponent<RectTransform>();
-                rt.SetParent(collHud, false);
-                // Upper-left HUD data column right-aligned cleanly below WeaponInfo/AmmoCount (-331, +181)
-                // and ViperShield EW XMIT (-331, +148), safely above AirSpeed/Box top (+98) and well clear
-                // of the right-hand altitude tape (AltMask2/AltLadderLine).
-                rt.anchoredPosition = new Vector2(-331f, 119f);
-                rt.localPosition = new Vector3(-331f, 119f, 0f);
-                rt.localRotation = Quaternion.identity;
-                rt.localScale = Vector3.one;
-                rt.sizeDelta = new Vector2(144f, 30f);
-
-                hudTargetDataText = hudTargetDataRoot.AddComponent<Text>();
-                hudTargetDataText.font = hudFont;
-                if (hudMat != null) hudTargetDataText.material = hudMat;
-                hudTargetDataText.color = hudColor;
-                hudTargetDataText.fontSize = 24;
-                hudTargetDataText.alignment = TextAnchor.MiddleRight;
-                hudTargetDataText.horizontalOverflow = HorizontalWrapMode.Overflow;
-                hudTargetDataText.verticalOverflow = VerticalWrapMode.Overflow;
-                hudTargetDataText.raycastTarget = false;
-                hudTargetDataText.text = string.Empty;
-
-                hudTargetDataRoot.SetActive(false);
+                hudTargetDataText = ViperHudColumn.Create(collHud, "F16_HudTargetDataBlock", ViperHudColumn.TargetY);
+                hudTargetDataRoot = hudTargetDataText.gameObject;
             }
             catch (Exception ex)
             {
@@ -1059,179 +971,11 @@ namespace F16RealismMod
             RefreshDisplay();
         }
 
-        private void OnTsdDeactivated()
-        {
-            RestoreCompactOsbLabels();
-            lastHostMfd = null;
-        }
-
-        /// <summary>
-        /// Compacts OSB bezel button text (fontSize 30 -> 20) and drops staggered B2/B4 labels flush
-        /// onto the bottom row (hiding their vertical stems) while TSD is displayed, restoring exact
-        /// stock font sizes, positions, and stems immediately on page exit.
-        /// </summary>
-        private void ApplyCompactOsbLabels(MFD hostMfd)
-        {
-            if (hostMfd == null || FiMfdButtonComps == null || FiCompText == null) return;
-            if (compactOsbHostMfd == hostMfd && savedOsbVisuals.Count > 0) return;
-
-            RestoreCompactOsbLabels();
-
-            var comps = FiMfdButtonComps.GetValue(hostMfd) as IDictionary;
-            if (comps == null) return;
-
-            // Sample baseline bottom-row transform and TextAnchor from B1 (or B3).
-            // In f16.cal, B1/B3/B5 use TextAnchor.LowerCenter(7) while B2/B4 use TextAnchor.UpperCenter(1)
-            // inside a 41.6px box (~7.8 MFD units tall) AND live under plain Transform button parents.
-            // Matching BOTH localPosition.y (projected from B1 world pos) AND TextAnchor.LowerCenter eliminates
-            // the full-line vertical stagger on Tall_MFD, MFD1, and MFD2.
-            Text bRefLbl = null;
-            object bRefComp = comps.Contains(MFD.MFDButtons.B1) ? comps[MFD.MFDButtons.B1] :
-                              (comps.Contains(MFD.MFDButtons.B3) ? comps[MFD.MFDButtons.B3] : null);
-            if (bRefComp != null)
-                bRefLbl = FiCompText.GetValue(bRefComp) as Text;
-
-            bool hasBottomRef = bRefLbl != null;
-            TextAnchor bottomRowAlign = hasBottomRef ? bRefLbl.alignment : TextAnchor.LowerCenter;
-
-            compactOsbHostMfd = hostMfd;
-            foreach (DictionaryEntry entry in comps)
-            {
-                object comp = entry.Value;
-                if (comp == null) continue;
-
-                Text lbl = FiCompText.GetValue(comp) as Text;
-                if (lbl == null) continue;
-
-                ContentSizeFitter fitter = FiCompSizeFitter != null ? FiCompSizeFitter.GetValue(comp) as ContentSizeFitter : null;
-                Image bg = FiCompBgImage != null ? FiCompBgImage.GetValue(comp) as Image : null;
-
-                int origFont = lbl.fontSize;
-                TextAnchor origAlign = lbl.alignment;
-                float origBgH = (bg != null && bg.rectTransform != null) ? bg.rectTransform.rect.height : 0f;
-                Vector3 origLblPos = lbl.transform.localPosition;
-                Vector3 origBgPos = bg != null ? bg.transform.localPosition : Vector3.zero;
-
-                bool flattenBottom = hasBottomRef && entry.Key is MFD.MFDButtons &&
-                    ((MFD.MFDButtons)entry.Key == MFD.MFDButtons.B2 || (MFD.MFDButtons)entry.Key == MFD.MFDButtons.B4);
-                GameObject stemObj = null;
-                bool origStemActive = false;
-                if (flattenBottom)
-                {
-                    Transform stemTf = lbl.transform.Find("Image");
-                    if (stemTf == null)
-                    {
-                        for (int c = 0; c < lbl.transform.childCount; c++)
-                        {
-                            Transform ch = lbl.transform.GetChild(c);
-                            if (ch.GetComponent<Image>() != null)
-                            {
-                                stemTf = ch;
-                                break;
-                            }
-                        }
-                    }
-                    if (stemTf != null)
-                    {
-                        stemObj = stemTf.gameObject;
-                        origStemActive = stemObj.activeSelf;
-                    }
-                }
-
-                savedOsbVisuals.Add(new SavedOsbVisual
-                {
-                    Label = lbl,
-                    SizeFitter = fitter,
-                    BgImage = bg,
-                    OrigFontSize = origFont,
-                    OrigBgHeight = origBgH,
-                    Repositioned = flattenBottom,
-                    OrigAlignment = origAlign,
-                    OrigLabelLocalPos = origLblPos,
-                    OrigBgLocalPos = origBgPos,
-                    StemObj = stemObj,
-                    OrigStemActive = origStemActive
-                });
-
-                lbl.fontSize = Mathf.Max(14, Mathf.RoundToInt(origFont * CompactOsbFontScale));
-                if (flattenBottom)
-                    lbl.alignment = bottomRowAlign;
-
-                if (fitter != null) fitter.SetLayoutHorizontal();
-                if (bg != null && bg.rectTransform != null)
-                {
-                    bg.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, lbl.rectTransform.rect.width);
-                    if (origBgH > 0.1f)
-                        bg.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, origBgH * CompactOsbBgHeightScale);
-                }
-
-                if (flattenBottom)
-                {
-                    Transform parentTf = lbl.transform.parent;
-                    float targetY = parentTf != null
-                        ? parentTf.InverseTransformPoint(bRefLbl.transform.position).y
-                        : bRefLbl.transform.localPosition.y;
-                    lbl.transform.localPosition = new Vector3(origLblPos.x, targetY, origLblPos.z);
-                    if (bg != null)
-                        bg.transform.localPosition = new Vector3(origBgPos.x, targetY, origBgPos.z);
-                    if (stemObj != null)
-                        stemObj.SetActive(false);
-                }
-            }
-        }
-
-        private void RestoreCompactOsbLabels()
-        {
-            if (savedOsbVisuals.Count == 0)
-            {
-                compactOsbHostMfd = null;
-                return;
-            }
-
-            for (int i = 0; i < savedOsbVisuals.Count; i++)
-            {
-                SavedOsbVisual saved = savedOsbVisuals[i];
-                if (saved.Label != null)
-                {
-                    saved.Label.fontSize = saved.OrigFontSize;
-                    if (saved.Repositioned)
-                        saved.Label.alignment = saved.OrigAlignment;
-                    if (saved.SizeFitter != null) saved.SizeFitter.SetLayoutHorizontal();
-                    if (saved.BgImage != null && saved.BgImage.rectTransform != null)
-                    {
-                        saved.BgImage.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, saved.Label.rectTransform.rect.width);
-                        if (saved.OrigBgHeight > 0.1f)
-                            saved.BgImage.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, saved.OrigBgHeight);
-                    }
-                    if (saved.Repositioned)
-                    {
-                        saved.Label.transform.localPosition = saved.OrigLabelLocalPos;
-                        if (saved.BgImage != null)
-                            saved.BgImage.transform.localPosition = saved.OrigBgLocalPos;
-                        if (saved.StemObj != null)
-                            saved.StemObj.SetActive(saved.OrigStemActive);
-                    }
-                }
-            }
-
-            savedOsbVisuals.Clear();
-            compactOsbHostMfd = null;
-        }
-
-        /// <summary>
-        /// Adapts the HSD viewport, compacts host MFD OSB labels, and flattens staggered B2/B4 onto
-        /// the bottom row while TSD is active, yielding a 75x76 tactical scope (+37% area).
-        /// </summary>
         private void AdaptLayoutForHostMfd()
         {
             if (tsdPage == null || pageRt == null || scopeClipRt == null) return;
-            lastHostMfd = tsdPage.mfd;
-            ApplyCompactOsbLabels(lastHostMfd);
-
-            // With compact OSBs (fontSize 30 -> 20) and flush B1..B4 on y = -44.3,
-            // L/R clear +-38.3 and bottom clears y = -42.4.
-            const float scopeW = 77f;
-            const float scopeH = 76f;
+            const float scopeW = ViperTsdLabels.Width;
+            const float scopeH = ViperTsdLabels.Height;
 
             pageRt.anchoredPosition = Vector2.zero;
             pageRt.sizeDelta = new Vector2(100f, 100f);
@@ -1240,11 +984,6 @@ namespace F16RealismMod
             activeHalfW = scopeW * 0.5f;
             activeHalfH = scopeH * 0.5f;
             UpdateGeometryForCenterMode();
-
-            if (topStatusText != null)
-                topStatusText.rectTransform.anchoredPosition = new Vector2(0f, 44.2f);
-            if (bottomInfoText != null)
-                bottomInfoText.rectTransform.anchoredPosition = new Vector2(0f, -38.8f);
 
             UpdateStaticRings();
         }
@@ -1283,20 +1022,8 @@ namespace F16RealismMod
                 ringInnerRt.sizeDelta = new Vector2(activeOuterR, activeOuterR);
                 ringInnerRt.gameObject.SetActive(!declutter);
             }
-            const float lblX = -4.8f;
-            float innerR = activeOuterR * 0.5f;
-            if (ringInnerLbl != null)
-            {
-                float inY = activeOwnY + Mathf.Sqrt(Mathf.Max(1f, innerR * innerR - lblX * lblX)) - 2.3f;
-                ringInnerLbl.rectTransform.anchoredPosition = new Vector2(lblX, inY);
-                ringInnerLbl.gameObject.SetActive(!declutter);
-            }
-            if (ringOuterLbl != null)
-            {
-                float outY = activeOwnY + Mathf.Sqrt(Mathf.Max(1f, activeOuterR * activeOuterR - lblX * lblX)) - 2.3f;
-                ringOuterLbl.rectTransform.anchoredPosition = new Vector2(lblX, Mathf.Min(outY, activeHalfH - 2.3f));
-                ringOuterLbl.gameObject.SetActive(!declutter);
-            }
+            ringInnerLbl.gameObject.SetActive(!declutter);
+            ringOuterLbl.gameObject.SetActive(!declutter);
             bool rdrOn = apg83 != null && apg83.RadarActive;
             if (radarConeLeftRt != null)
             {
@@ -1568,9 +1295,6 @@ namespace F16RealismMod
             if (tsdPage == null || !tsdPage.isOpen)
                 return;
 
-            if (tsdPage.mfd != lastHostMfd)
-                AdaptLayoutForHostMfd();
-
             if (hasAxisInput && cursorRt != null)
             {
                 cursorPos.x = Mathf.Clamp(cursorPos.x + pendingAxis.x * 55f * Time.deltaTime, -activeHalfW + 3f, activeHalfW - 3f);
@@ -1596,32 +1320,16 @@ namespace F16RealismMod
             Vector3 ownPos = myActor.position;
             Vector3 ownFwd = myActor.transform.forward;
 
-            // Update top status header
-            if (topStatusText != null)
-            {
-                string rangeStr = measurements != null
-                    ? measurements.FormattedDistance(rangeM)
-                    : Mathf.RoundToInt(rangeM / 1000f) + "km";
-                string ewTag = " EW:" + (viperShield != null ? viperShield.TransmissionTag : "RDY");
-                string lpiTag = apg83 != null && apg83.LpiEnabled ? " LPI+" : string.Empty;
-                string irstTag = (irst != null && irst.PodEquipped)
-                    ? (irst.IrstEnabled ? " IR+" : " IR-")
-                    : string.Empty;
-                topStatusText.text = "HSD " + rangeStr + " L16" + lpiTag + irstTag + ewTag;
-            }
+            var units = measurements != null ? measurements.distanceMode : MeasurementManager.DistanceModes.Meters;
+            readout.UpdateStatus(rangeM, units, ringInnerLbl, ringOuterLbl, apg83 != null && apg83.LpiEnabled,
+                irst != null && irst.PodEquipped, irst != null && irst.IrstEnabled,
+                viperShield != null ? viperShield.TransmissionTag : "RDY");
 
-            if (ringInnerLbl != null && ringOuterLbl != null)
+            if (!declutter)
             {
-                float fullVal = rangeM / 1000f;
-                if (measurements != null)
-                {
-                    if (measurements.distanceMode == MeasurementManager.DistanceModes.NautMiles)
-                        fullVal = rangeM / 1852f;
-                    else if (measurements.distanceMode == MeasurementManager.DistanceModes.Miles)
-                        fullVal = rangeM / 1609.344f;
-                }
-                ringInnerLbl.text = Mathf.RoundToInt(fullVal * 0.5f).ToString();
-                ringOuterLbl.text = Mathf.RoundToInt(fullVal).ToString();
+                labels.Clear();
+                labels.Reserve(new Vector2(0f, activeOwnY), 2.7f, 2.7f);
+                labels.Reserve(cursorPos, 1.9f, 1.9f);
             }
 
             // Update TGP SPI marker
@@ -1634,6 +1342,7 @@ namespace F16RealismMod
                 {
                     tgpSpiRt.anchoredPosition = spiPos;
                     tgpSpiRt.gameObject.SetActive(true);
+                    if (!declutter) labels.Reserve(spiPos, 2.3f, 2.3f);
                 }
                 else
                 {
@@ -1656,6 +1365,7 @@ namespace F16RealismMod
                         if (!ViperHsdLogic.ProjectWorldToHsd(ownPos, ownFwd, gt.worldPosition, rangeM, activeOuterR, activeHalfW, activeHalfH, activeOwnY, out gpPos))
                             continue;
                         gpsPool[usedGps].anchoredPosition = gpPos;
+                        if (!declutter) labels.Reserve(gpPos, 2f, 2f);
                         gpsLabels[usedGps].text = declutter ? string.Empty : ("G" + (i + 1));
                         gpsPool[usedGps].gameObject.SetActive(true);
                         usedGps++;
@@ -1669,8 +1379,10 @@ namespace F16RealismMod
             int previousTracks = trackPool.Count;
             trackPool.BeginFrame();
             int selectedIdx = tsc.SelectedIndex();
-            bool selectedVisible = false;
-            Vector2 selectedUiPos = Vector2.zero;
+            TrackIconSlot selectedSlot = null;
+            int airCount = 0, groundCount = 0;
+            Vector3 fwdH = new Vector3(ownFwd.x, 0f, ownFwd.z).normalized;
+            Vector3 rightH = new Vector3(fwdH.z, 0f, -fwdH.x);
             hostileCycleOrder.Clear();
 
             if (tsc.infos != null)
@@ -1701,10 +1413,18 @@ namespace F16RealismMod
                     if (!ViperHsdLogic.ProjectWorldToHsd(ownPos, ownFwd, worldPos, rangeM, activeOuterR, activeHalfW, activeHalfH, activeOwnY, out uiPos))
                         continue;
 
+                    if (isAir || isMissile) airCount++;
+                    else if (isSurface) groundCount++;
                     TrackIconSlot slot = trackPool.Assign(info.tscIdx, uiPos);
                     if (ReferenceEquals(slot.Root, null))
-                        BuildTrackIcon(slot, trackPool.Count - 1, topStatusText.font);
+                        BuildTrackIcon(slot, trackPool.Count - 1, ringInnerLbl.font);
                     slot.Rt.anchoredPosition = uiPos;
+                    if (info.tscIdx == selectedIdx) selectedSlot = slot;
+                    if (!declutter)
+                    {
+                        float radius = slot == selectedSlot ? 3.5f : 2.5f;
+                        labels.Reserve(uiPos, radius, radius);
+                    }
 
                     bool hasOwnAesa = !friendly && F16IrstController.HasActiveOwnRadarTrack(radarUI, a);
                     OpticalTargeter activeTgp = tsc.opticalTargeter;
@@ -1743,13 +1463,17 @@ namespace F16RealismMod
                     float horizSpd = new Vector2(vel.x, vel.z).magnitude;
                     if (horizSpd > 25f)
                     {
-                        Vector3 fwdH = new Vector3(ownFwd.x, 0f, ownFwd.z).normalized;
-                        Vector3 rightH = new Vector3(fwdH.z, 0f, -fwdH.x);
                         float vx = Vector3.Dot(vel, rightH);
                         float vz = Vector3.Dot(vel, fwdH);
                         float angDeg = -Mathf.Atan2(vx, vz) * Mathf.Rad2Deg;
                         slot.VelLine.localEulerAngles = new Vector3(0f, 0f, angDeg);
-                        slot.VelLine.sizeDelta = new Vector2(0.55f, Mathf.Clamp(horizSpd / 65f, 2.5f, 7.5f));
+                        float length = Mathf.Clamp(horizSpd / 65f, 2.5f, 7.5f);
+                        slot.VelLine.sizeDelta = new Vector2(0.55f, length);
+                        if (!declutter)
+                        {
+                            Vector2 half = new Vector2(vx, vz) * (length * .5f / horizSpd);
+                            labels.Reserve(uiPos + half, Mathf.Abs(half.x) + .3f, Mathf.Abs(half.y) + .3f);
+                        }
                         slot.VelLine.GetComponent<Image>().color = slot.Icon.color;
                         slot.VelLine.gameObject.SetActive(true);
                     }
@@ -1762,8 +1486,8 @@ namespace F16RealismMod
                     {
                         if (isAir)
                         {
-                            int altK = Mathf.RoundToInt(worldPos.y * 3.28084f / 1000f);
-                            string srcChar = isIrstOnly ? "I" : (!info.isLocalSensor ? "L" : string.Empty);
+                            int altK = AltitudeKft(worldPos);
+                            string srcChar = isIrstOnly ? "I" : (!info.isLocalSensor && !hasOwnAesa && !hasTgpLock ? "L" : string.Empty);
                             slot.Label.text = altK.ToString() + srcChar;
                         }
                         else if (info.radar)
@@ -1782,55 +1506,67 @@ namespace F16RealismMod
                     }
 
                     slot.Root.SetActive(true);
-
-                    if (info.tscIdx == selectedIdx)
-                    {
-                        selectedVisible = true;
-                        selectedUiPos = uiPos;
-                    }
                 }
             }
 
             for (int i = trackPool.Count; i < previousTracks; i++)
                 trackPool[i].Root.SetActive(false);
 
-            if (selectedRingRt != null)
+            selectedRingRt.gameObject.SetActive(selectedSlot != null);
+            if (selectedSlot != null) selectedRingRt.anchoredPosition = selectedSlot.UiPos;
+
+            // Reserve every symbol before placing the selected tag, other tags, then GPS.
+            // Crowding affects text only; picking still uses the original track positions.
+            if (!declutter)
             {
-                selectedRingRt.gameObject.SetActive(selectedVisible);
-                if (selectedVisible) selectedRingRt.anchoredPosition = selectedUiPos;
+                if (selectedSlot != null) PlaceTag(selectedSlot.Label, selectedSlot.UiPos, 3.5f);
+                PlaceRingNumber(ringInnerLbl, activeOuterR * .5f);
+                PlaceRingNumber(ringOuterLbl, activeOuterR);
+                for (int i = 0; i < trackPool.Count; i++)
+                {
+                    var slot = trackPool[i];
+                    if (slot != selectedSlot) PlaceTag(slot.Label, slot.UiPos, 2.5f);
+                }
+                for (int i = 0; i < usedGps; i++)
+                    PlaceTag(gpsLabels[i], gpsPool[i].anchoredPosition, 2f);
             }
 
-            // Update bottom selected target info bar
-            if (bottomInfoText != null)
+            var sel = tsc.GetCurrentSelectionActorInfo();
+            if (sel == null || sel.actor == null || !sel.actor.alive)
             {
-                var sel = tsc.GetCurrentSelectionActorInfo();
-                if (sel != null && sel.actor != null && sel.actor.alive)
-                {
-                    Vector3 delta = sel.estimatedPosition - ownPos;
-                    float dist = delta.magnitude;
-                    float brg = Mathf.Atan2(delta.x, delta.z) * Mathf.Rad2Deg;
-                    if (brg < 0f) brg += 360f;
-                    int altFt = Mathf.RoundToInt(sel.estimatedPosition.y * 3.28084f / 1000f);
-                    float mach = sel.estimatedVelocity.magnitude / 340f;
-                    bool selFriendly = sel.actor.team == myActor.team;
-                    bool hasOwnAesa = !selFriendly && F16IrstController.HasActiveOwnRadarTrack(radarUI, sel.actor);
-                    OpticalTargeter selTgp = tsc.opticalTargeter;
-                    bool hasTgpLock = selTgp != null && selTgp.powered && selTgp.locked && selTgp.lockedActor == sel.actor;
-                    bool isIrst = !selFriendly && !hasOwnAesa && !hasTgpLock &&
-                                  irst != null && irst.HasRecentPassiveTrack(sel.actor.actorID) &&
-                                  sel.bestSource == TacticalSituationController.DataSources.Optical;
-                    string srcTag = ViperHsdLogic.FormatSourceTag(sel.bestSource, hasOwnAesa, hasTgpLock, isIrst, sel.isLocalSensor);
-                    string distStr = measurements != null ? measurements.FormattedDistance(dist) : Mathf.RoundToInt(dist / 1000f) + "km";
-                    string nm = string.IsNullOrEmpty(sel.identityName) ? sel.actor.actorName : sel.identityName;
-                    if (nm != null && nm.Length > 10) nm = nm.Substring(0, 10);
-                    bottomInfoText.text = nm + " " + Mathf.RoundToInt(brg).ToString("000") + "/" + distStr +
-                                          " " + altFt + "k M" + mach.ToString("0.0") + " [" + srcTag + "]";
-                }
-                else
-                {
-                    bottomInfoText.text = "TRKS:" + trackPool.Count + "  SOI:" + (tsdPage.isSOI ? "ACT" : "OFF");
-                }
+                readout.ShowSummary(trackPool.Count, airCount, groundCount, tsdPage.isSOI);
+                return;
             }
+
+            Vector3 delta = sel.estimatedPosition - ownPos;
+            bool selFriendly = sel.actor.team == myActor.team;
+            bool ownRadar = !selFriendly && F16IrstController.HasActiveOwnRadarTrack(radarUI, sel.actor);
+            OpticalTargeter selTgp = tsc.opticalTargeter;
+            bool tgpLock = selTgp != null && selTgp.powered && selTgp.locked && selTgp.lockedActor == sel.actor;
+            bool passive = !selFriendly && !ownRadar && !tgpLock && irst != null &&
+                           irst.HasRecentPassiveTrack(sel.actor.actorID) &&
+                           sel.bestSource == TacticalSituationController.DataSources.Optical;
+            string src = ViperHsdLogic.FormatSourceTag(sel.bestSource, ownRadar, tgpLock, passive, sel.isLocalSensor);
+            readout.ShowTrack(sel.identityName, sel.actor.actorName, delta,
+                AltitudeKft(sel.estimatedPosition), sel.estimatedVelocity.magnitude / 340f, src, selFriendly);
+        }
+
+        private static int AltitudeKft(Vector3 position) =>
+            Mathf.RoundToInt(WaterPhysics.GetAltitude(position) * .00328084f);
+
+        private void PlaceRingNumber(Text label, float radius)
+        {
+            bool visible = labels.TryPlaceRing(activeOwnY, radius, label.text.Length, out Vector2 center);
+            if (visible) label.rectTransform.anchoredPosition = center;
+            if (label.enabled != visible) label.enabled = visible;
+        }
+
+        private void PlaceTag(Text label, Vector2 icon, float radius)
+        {
+            if (string.IsNullOrEmpty(label.text)) return;
+            bool visible = labels.TryPlace(icon, label.text.Length, radius, out Vector2 offset);
+            if (visible) label.rectTransform.anchoredPosition = offset;
+            if (label.enabled != visible) label.enabled = visible;
         }
 
         private void LateUpdate()
@@ -1871,7 +1607,7 @@ namespace F16RealismMod
                 ? measurements.distanceMode
                 : MeasurementManager.DistanceModes.NautMiles;
 
-            // Always update the fixed Block 70 right-margin HUD target data block (below AltBox)
+            // Keep the source and range on their own row, even when the native STT box replaces the diamond.
             if (hudTargetDataRoot != null && hudTargetDataText != null)
             {
                 hudTargetDataText.text = ViperHsdLogic.FormatHudRightBlockText(srcTag, dist, distMode);
@@ -2206,15 +1942,12 @@ namespace F16RealismMod
                 wm.OnWeaponUnequipped -= OnWeaponInventoryChanged;
             }
 
-            RestoreCompactOsbLabels();
-
             if (tsdPage != null)
             {
                 tsdPage.OnInputAxis.RemoveListener(OnTsdInputAxis);
                 tsdPage.OnInputAxisReleased.RemoveListener(OnTsdInputAxisReleased);
                 tsdPage.OnInputButtonDown.RemoveListener(OnTsdCursorClick);
                 tsdPage.OnActivatePage.RemoveListener(OnTsdActivated);
-                tsdPage.OnDeactivatePage.RemoveListener(OnTsdDeactivated);
             }
 
             centerBtn?.Restore(); sarBtn?.Restore(); irstBtn?.Restore(); lockBtn?.Restore(); jamBtn?.Restore();
@@ -2223,6 +1956,7 @@ namespace F16RealismMod
             registeredTsdPage?.Restore();
             registeredTsdPage = null;
             tsdPage = null;
+            readout = null;
 
             if (hudCueRoot != null) { hudCueRoot.SetActive(false); Destroy(hudCueRoot); hudCueRoot = null; }
             if (hudTargetDataRoot != null) { hudTargetDataRoot.SetActive(false); Destroy(hudTargetDataRoot); hudTargetDataRoot = null; hudTargetDataText = null; }
