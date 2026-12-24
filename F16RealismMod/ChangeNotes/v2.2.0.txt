@@ -1,0 +1,10 @@
+v2.2.0 — Four-bar radar search and TSD home-on-jam
+
+- AIR radar now scans four elevation bars in both FORWARD and SLEW. The radar respects your saved mode instead of forcing SLEW.
+- RADAR B3 shows the bar count and scan center relative to the horizon. Press B3 to switch between FORWARD and SLEW. In SLEW, use the throttle thumbstick to adjust elevation and B4 CTR to recenter without changing azimuth.
+- GND mode keeps GPS-S on B3 and TGP on B4.
+- LPI starts on. Press RADAR T3 to switch to normal power for weak returns or longer SAR range.
+- A newly fitted ALQ-184 starts in AUTO. The cockpit JAMMER switch still controls power, and the pod still requires transmit consent. Cycling power preserves your AUTO or MAN selection.
+- The TSD now shows received jamming as amber lines marked J. Click a line or press R1 HOJ to tag a single signal without opening RADAR. For multiple signals or an overlapping track, put the cursor on the desired line and press R1.
+- A valid HOJ tag switches the radar to AIR and clears conflicting locks and the previous TSD designation. The cyan H line follows the receiver. ACQ means acquiring, HOJ* means signal received and LOST means the signal dropped.
+- R5 CLR releases the tag. L5 JAM still controls your own jammer. A jamming bearing provides neither range nor identification.

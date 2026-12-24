@@ -144,6 +144,59 @@ Assert-True ($pLpi[2] -gt $pNorm[2] * 2.0) 'LPI boosts RX sensitivity'
 Assert-True ([single]$getSar.Invoke($null, @($false, $true)) -gt [single]$getSar.Invoke($null, @($false, $false))) 'ship SAR range exceeds ground SAR range'
 Assert-True ([single]$getSar.Invoke($null, @($true, $false)) -lt [single]$getSar.Invoke($null, @($false, $false))) 'LPI narrows SAR range'
 
+# Use the actual switcher event and steering fields without a Unity scene. The
+# native event fires after the game sets four FORWARD bars or one SLEW bar.
+$volType = $mod.GetType('F16RealismMod.ViperRadarVolume', $true)
+$volCtor = $volType.GetConstructor($instFlags,$null,[type[]]@([AdvancedRadarController],[RadarScopeSwitcher]),$null)
+$modeSignal = [RadarScopeSwitcher].GetField('OnSetManualSlew',$instFlags)
+$groundMode = $volType.GetMethod('SetGround',$instFlags)
+$centerKey = $volType.GetMethod('Recenter',$instFlags)
+$restoreScan = $volType.GetMethod('Restore',$instFlags)
+$scanLabel = $volType.GetMethod('Label',$staticFlags)
+$scanInput = $volType.GetMethod('ScanInput',$staticFlags)
+foreach ($manual in $true,$false) {
+    $steer = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject([AdvancedRadarController])
+    $switcher = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject([RadarScopeSwitcher])
+    $steer.lockForward = !$manual
+    $steer.elevationBars = if ($manual) { 1 } else { 4 }
+    $steer.currentElevationAdjust = [single]8.4
+    $steer.currentAzimuthAdjust = [single]-12
+    $vol = $volCtor.Invoke(@($steer,$switcher))
+    Assert-True ($steer.lockForward -eq !$manual -and $steer.elevationBars -eq 4) 'AIR setup must honor the saved steering mode with four bars'
+    Assert-Near $steer.currentElevationAdjust 8.4 .001 'Saved tilt survives initialization'
+    $groundMode.Invoke($vol,@($true))
+    Assert-True (!$centerKey.Invoke($vol,$null)) 'CTR must not steal a SAR button'
+    Assert-True ($steer.elevationBars -eq $(if ($manual) { 1 } else { 4 })) 'GND retains the original radar scan'
+    $groundMode.Invoke($vol,@($false))
+    Assert-True ($steer.elevationBars -eq 4) 'Returning to AIR must resume volume search'
+    if (!$manual) {
+        Assert-True (!$centerKey.Invoke($vol,$null)) 'FORWARD must not clear a stored manual tilt'
+        $steer.lockForward = $false
+        $steer.elevationBars = 1
+        $modeSignal.GetValue($switcher).Invoke($true)
+    }
+    Assert-True ($steer.elevationBars -eq 4 -and $centerKey.Invoke($vol,$null)) 'Manual slew must retain four bars and accept CTR'
+    Assert-True ($steer.currentElevationAdjust -eq 0 -and $steer.currentAzimuthAdjust -eq -12 -and !$steer.lockForward) 'CTR changes only elevation, not azimuth or mode'
+    if ($manual) {
+        $steer.lockForward = $true
+        $steer.elevationBars = 4
+        $modeSignal.GetValue($switcher).Invoke($false)
+    }
+    $restoreScan.Invoke($vol,$null)
+    Assert-True ($steer.lockForward -eq $manual -and $steer.elevationBars -eq $(if ($manual) { 4 } else { 1 })) 'Unload must restore stock bars for the current pilot selection'
+}
+# Apply the game's actual SLEW bar offsets to the input and check the beam
+# centres, including the two recorded tilts and both mechanical limits.
+foreach ($case in @(
+    @(0,0,-15,15), @(8.4,0,-6.6,23.4), @(7.1,0,-7.9,22.1),
+    @(-9,0,-24,6), @(30,0,0,30), @(-30,0,-30,0), @(28,10,10,40)
+)) {
+    $inputAngle = $scanInput.Invoke($null,@([single]$case[0],[single]$case[1],[single]30,[single]10))
+    Assert-Near ($inputAngle - 20) $case[2] .001 'Low bar elevation'
+    Assert-Near ($inputAngle + 10) $case[3] .001 'High bar elevation'
+}
+Assert-True ($scanLabel.Invoke($null,@(4,8)) -ceq '4B+8°' -and $scanLabel.Invoke($null,@(4,-12)) -ceq '4B-12°' -and $scanLabel.Invoke($null,@(4,0)) -ceq '4B 0°') 'RADAR readout must distinguish positive, negative and centered elevations'
+
 # Re-entrancy-safe AIR BORE/HEAD bypass state
 $bypassType = $mod.GetType('F16RealismMod.AirBoresightBypassState', $true)
 $beginB = $bypassType.GetMethod('Begin', $instFlags)
@@ -369,15 +422,20 @@ $podPower = $podType.GetMethod('PowerChanged', $instFlags)
 $revoke = $podType.GetMethod('ShouldRevokeConsent', $instFlags)
 $pendingStop = $podType.GetProperty('StopPending', $instFlags)
 $panel = $podType.GetMethod('SelectProgram', $instFlags)
+$fitPod = $podType.GetMethod('EquipmentChanged', $instFlags)
 $takePod = $podType.GetMethod('TakeManualControl', $instFlags)
 $coordinate = $podType.GetMethod('CanCoordinate', $instFlags)
 $program = $podType.GetMethod('ProgramLabel', $staticFlags)
 $drfm = [Enum]::Parse($ewModeType, 'AutoDrfm')
 $manualEw = [Enum]::Parse($ewModeType, 'Manual')
-Assert-True ($native.GetValue($podControl) -and !$coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'Fitting the pod must not transfer control to Viper Shield'
+Assert-True (!$coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'No external coordination without a fitted pod'
+$fitPod.Invoke($podControl,@($true,2))
+Assert-True (!$panel.Invoke($podControl,@(2,$false)) -and !$native.GetValue($podControl)) 'Startup replay of the program switch must not steal AUTO'
 [void]$podPower.Invoke($podControl,@($true))
-Assert-True (!$keys.Invoke($podControl,@($true))) 'Direct controls must wait for pod startup'
-Assert-True (!$revoke.Invoke($podControl,@($true,$false)) -and $keys.Invoke($podControl,@($true))) 'Normal startup grants consent and exposes manual controls'
+Assert-True (!$keys.Invoke($podControl,@($true)) -and !$coordinate.Invoke($podControl,@($drfm,$true,$false,$false))) 'A newly fitted pod waits for power and consent'
+Assert-True (!$revoke.Invoke($podControl,@($true,$false)) -and $coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'Startup must coordinate the newly fitted pod without a mode button press'
+[void]$cyclePod.Invoke($podControl,$null)
+Assert-True ($keys.Invoke($podControl,@($true)) -and $native.GetValue($podControl)) 'Pilot can select MAN after automatic startup'
 Assert-True ($program.Invoke($null,@(2)) -eq '1 SAM' -and $program.Invoke($null,@(1)) -eq '2 AIR' -and $program.Invoke($null,@(0)) -eq '3 RGPO') 'Cockpit lever and MFD program labels disagree'
 Assert-True ($takePod.Invoke($podControl,$null) -and !$native.GetValue($podControl)) 'An explicit manual assignment must suppress the native program'
 [void]$podPower.Invoke($podControl,@($false))
@@ -406,13 +464,17 @@ Assert-True (!$revoke.Invoke($podControl,@($false,$true)) -and !$revoke.Invoke($
 Assert-True ($revoke.Invoke($podControl,@($true,$true)) -and $keys.Invoke($podControl,@($true))) 'STOP withdraws consent without requiring another warm-up'
 [void]$cyclePod.Invoke($podControl,$null)
 Assert-True ($podLabel.GetValue($podControl) -eq 'AUTO' -and $coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'MAN toggles back to AUTO without a third mode'
-[void]$panel.Invoke($podControl,$null)
-Assert-True ($native.GetValue($podControl) -and $podLabel.GetValue($podControl) -eq 'MAN') 'Physical program selection overrides AUTO'
+Assert-True ($panel.Invoke($podControl,@(1,$false)) -and $native.GetValue($podControl) -and $podLabel.GetValue($podControl) -eq 'MAN') 'Moving the physical program switch overrides AUTO'
+[void]$cyclePod.Invoke($podControl,$null)
+Assert-True ($panel.Invoke($podControl,@(1,$true)) -and $native.GetValue($podControl)) 'PGM can explicitly return to the same physical setting'
 [void]$podPower.Invoke($podControl,@($false))
 [void]$podPower.Invoke($podControl,@($true))
+Assert-True ($native.GetValue($podControl)) 'A power cycle must not override a manual selection'
 [void]$revoke.Invoke($podControl,@($false,$true))
-[void]$podPower.Invoke($podControl,@($false))
+$fitPod.Invoke($podControl,@($false,1))
 Assert-True (!$pendingStop.GetValue($podControl) -and !$coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'Removed equipment must not leave pending consent actions or automatic control'
+$fitPod.Invoke($podControl,@($true,1))
+Assert-True ($podLabel.GetValue($podControl) -eq 'AUTO' -and !$keys.Invoke($podControl,@($true))) 'Fitting a replacement pod starts a new AUTO session'
 
 # Plan the whole picture, not one transmitter at a time. Slots 0/1 are internal,
 # 2/3 external. Test inputs are in descending order from the threat scorer.
@@ -574,6 +636,59 @@ Assert-True ($pickTrack.Invoke($pool, @($groundPos)) -eq -1) 'Dropped contacts c
 Assert-True ($pickTrack.Invoke($pool, @($airPos)) -eq 65) 'Reused slot selects its new track'
 Write-Output 'F16 TSD mixed tracks and ALL / AIR / GND / ALL transitions passed.'
 
+# A received bearing has no endpoint range. It must be selectable on the ray,
+# independent of scope scale, while R1 can resolve a line underneath a track.
+$jamType = $mod.GetType('F16RealismMod.ViperJamPlot',$true)
+$lob = [Activator]::CreateInstance($jamType)
+$addLob = $jamType.GetMethod('Add',$instFlags)
+$clearLob = $jamType.GetMethod('Clear',$instFlags)
+$pickLob = $jamType.GetMethod('Pick',$instFlags)
+$rayAt = $jamType.GetProperty('Item',$instFlags)
+$tipField = $rayAt.PropertyType.GetField('Tip',$instFlags)
+$jamButton = $jamType.GetMethod('ButtonLabel',$instFlags)
+$radarPoint = $jamType.GetMethod('RadarPoint',$staticFlags)
+$inField = $jamType.GetMethod('InField',$staticFlags)
+$canHear = $jamType.GetMethod('MatchesReceiver',$staticFlags)
+$north = [UnityEngine.Vector3]::forward
+$east = [UnityEngine.Vector3]::right
+$center = [UnityEngine.Vector2]::zero
+$signal = [UnityEngine.Vector3]::new(23,500,20)
+$addLob.Invoke($lob,@($signal,$north,$east,[single]0,$null))
+$addLob.Invoke($lob,@([UnityEngine.Vector3]::new(2300,-1000,2000),$north,$east,[single]0,$null))
+Assert-True ($pickLob.Invoke($lob,@($center,$true)) -eq 0) 'R1 should select a single bearing even with two transmitters at different ranges'
+Assert-True ($pickLob.Invoke($lob,@($center,$false)) -eq -1) 'Clicking ownship must not select the outgoing ray'
+Assert-True ($pickLob.Invoke($lob,@([UnityEngine.Vector2]::new(-23,-20),$false)) -eq -1) 'The back bearing is not part of the line'
+Assert-True ($pickLob.Invoke($lob,@([UnityEngine.Vector2]::new(11.5,10),$false)) -eq 0) 'The middle of the bearing is selectable'
+$addLob.Invoke($lob,@([UnityEngine.Vector3]::new(-1,0,1),$north,$east,[single]0,$null))
+Assert-True ($pickLob.Invoke($lob,@($center,$true)) -eq -1) 'Multiple jammers must not cause an arbitrary R1 tag'
+Assert-True ($pickLob.Invoke($lob,@([UnityEngine.Vector2]::new(-20,20),$true)) -eq 1) 'R1 selects the indicated second bearing'
+Assert-True ($pickTrack.Invoke($pool,@($airPos)) -eq 65 -and $pickLob.Invoke($lob,@($airPos,$true)) -eq 0) 'An overlapping symbol and bearing must both remain selectable'
+$clearLob.Invoke($lob,$null)
+Assert-True ($pickLob.Invoke($lob,@($airPos,$true)) -eq -1 -and $jamButton.Invoke($lob,@($false,[single]0)) -ceq 'HOJ-') 'Lost signals cannot leave pickable lines'
+$addLob.Invoke($lob,@([UnityEngine.Vector3]::back,$north,$east,[single]-12,$null))
+$aft = $tipField.GetValue($rayAt.GetValue($lob,@(0)))
+Assert-True ($aft.y -lt 0 -and $aft.y - 12 -gt -38) 'Depressed-mode aft bearing must stop inside the lower mask'
+$clearLob.Invoke($lob,$null)
+$addLob.Invoke($lob,@($north,$east,[UnityEngine.Vector3]::back,[single]0,$null))
+$port = $tipField.GetValue($rayAt.GetValue($lob,@(0)))
+Assert-True ($port.x -lt -30 -and [math]::Abs($port.y) -lt .01) 'A northern jammer is on the left when flying east'
+Assert-True ($jamButton.Invoke($lob,@($false,[single]0)) -ceq 'HOJ') 'A signal alone does not claim native acquisition'
+Assert-True ($jamButton.Invoke($lob,@($true,[single]0)) -ceq 'ACQ') 'A running receiver without signal must still show acquisition'
+Assert-True ($jamButton.Invoke($lob,@($true,[single]0.005739)) -ceq 'HOJ*') 'Only actual received energy confirms HOJ'
+$offsetPivot = [UnityEngine.Vector3]::new(.5,.3,.8660254)
+$jamPt = $radarPoint.Invoke($null,@($north,$offsetPivot))
+Assert-Near $jamPt.x -.5 .001 'Radar pivot slewed 30 degrees right must cue the receiver 30 degrees left'
+Assert-Near $jamPt.y .8660254 .001 'The radar elevation bar must not change the handoff bearing'
+Assert-True ($inField.Invoke($null,@($north,$north,[single]120)) -and !$inField.Invoke($null,@($east,$north,[single]120))) 'Do not clamp an out-of-field tag onto another bearing'
+$noiseTx = [RadarJammer+TransmitModes]::NOISE
+$drfmTx = [RadarJammer+TransmitModes]::DRFM
+$midBand = [EMBands]::Mid
+Assert-True ($canHear.Invoke($null,@($noiseTx,$midBand,$midBand,[single]0,[single]1))) 'In-band noise should be visible'
+Assert-True (!$canHear.Invoke($null,@($noiseTx,[EMBands]::Low,$midBand,[single]0,[single]1))) 'Out-of-band noise is not an HOJ cue'
+Assert-True (!$canHear.Invoke($null,@([RadarJammer+TransmitModes]::SAS,$midBand,$midBand,[single]0,[single]1))) 'SAS decoys are not received jamming lines'
+Assert-True ($canHear.Invoke($null,@($drfmTx,$midBand,$midBand,[single]-.4,[single]1)) -and !$canHear.Invoke($null,@($drfmTx,$midBand,$midBand,[single]-2,[single]1))) 'DRFM must match the radar frequency window'
+Write-Output 'F16 TSD jammer bearings, signal loss, input selection and antenna cueing passed.'
+
 # Fixed strips must clear the scope mask, HOME/SOI and the highest bottom key.
 $tsdRows = $mod.GetType('F16RealismMod.ViperTsdReadout', $true)
 $labels = $mod.GetType('F16RealismMod.ViperTsdLabels', $true)
@@ -622,6 +737,7 @@ foreach ($case in @(
 Assert-True ($trackRange.Invoke($null,@([single]5000,[MeasurementManager+DistanceModes]::Meters)) -ceq '5000M') 'Short metric target range must remain in metres'
 Assert-True ($trackRange.Invoke($null,@([single]304.8,[MeasurementManager+DistanceModes]::Miles)) -ceq '1000FT') 'Sub-mile target range must remain in feet'
 Assert-TsdStrip 'Summary' @('TRKS 125','AIR 105','GND 20','SOI ACT') -38 38
+Assert-TsdStrip 'Summary' @('RX JAM','BRG 359°','NO RANGE','HOJ') -38 38
 
 # Reuse the same annotation map as contacts move, overlap and leave the scope.
 $map = [Activator]::CreateInstance($labels)
@@ -656,6 +772,18 @@ $radiusFromOwnship = ($ringArgs[3] - [UnityEngine.Vector2]::new(0,-12)).magnitud
 Assert-True ($radiusFromOwnship -lt 19 -and $radiusFromOwnship -gt 15) 'Range digits must stay just inside their associated ring'
 $reserve.Invoke($map,@($origin,[single]40,[single]40))
 Assert-True (!$placeRing.Invoke($map,$ringArgs)) 'No space on the ring: do not obscure an existing mark'
+$markLob = $labels.GetMethod('ReserveBearing',$instFlags)
+$resetLabels.Invoke($map,$null)
+$lobEnd = [UnityEngine.Vector2]::new(-35,29.7)
+$own = [UnityEngine.Vector2]::new(0,-12)
+Assert-True ($markLob.Invoke($map,@($own,$lobEnd))) 'An unobstructed received bearing needs a visible tip marker'
+$crossing = [object[]]@([UnityEngine.Vector2]::new(-22,22),3,[single]2.5,$origin)
+Assert-True ($place.Invoke($map,$crossing) -and $crossing[3].y -gt 0) 'Move the contact label above the symbol if its lower position crosses a jamming line'
+$clearSide = [object[]]@([UnityEngine.Vector2]::new(-6,21),3,[single]2.5,$origin)
+Assert-True ($place.Invoke($map,$clearSide) -and $clearSide[3].y -lt 0) 'A diagonal bearing must not reserve an entire quadrant'
+$resetLabels.Invoke($map,$null)
+$reserve.Invoke($map,@($lobEnd,[single]2.5,[single]2.5))
+Assert-True (!$markLob.Invoke($map,@($own,$lobEnd))) 'A contact at the scope edge must stay readable instead of being covered by J'
 Write-Output 'F16 TSD field clearances, units, bearings and crowded label placement passed.'
 
 # Sensor fusion source tag precedence: AESA > TGP > IRST > L16 > DRWR > RWR

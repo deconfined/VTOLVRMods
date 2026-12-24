@@ -548,7 +548,7 @@ namespace F16RealismMod
         private float origRadarTx, origRadarRx, origDetRange, origRotSpeed, origRotRange, origUiScanRate;
         private bool origFreqHop, origDetectAir, origDetectMsl, origDetectGnd, origDetectShips;
         private float origLockTx, origLockRx, origLockMaxRange, origChaffThresh;
-        private bool origAdvElev, origAdvAz, origCanToggleAg, origAgMode;
+        private bool origCanToggleAg, origAgMode;
         private bool origDoMultiTrack, origAllowShootOnTws;
         private float origAirUiAngle, origLockedCamFovFactor;
         private LockingRadar[] origHaltScanOnLocked;
@@ -560,7 +560,8 @@ namespace F16RealismMod
         private ObjectPool origEnemyPool, origFriendlyPool;
 
         // Runtime state
-        private bool lpiEnabled;
+        private bool lpiEnabled = true;
+        private ViperRadarVolume volume;
         private bool backgroundSarEnabled = true;
         private float nextBackgroundSarTime;
         private bool wasBScopeBeforeAG;
@@ -571,9 +572,7 @@ namespace F16RealismMod
         private float lastViewRange = -1f;
         private bool lastAgState;
         private float gpsFlashUntil = -1f;
-        private string lastGpsLabel = string.Empty;
         private float tgpFlashUntil = -1f;
-        private string lastTgpLabel = string.Empty;
 
         // UI & SAR resources
         private Transform radialMaskTf;
@@ -581,8 +580,8 @@ namespace F16RealismMod
         private Transform radarRefTf;
         private F16PageButton agModeBtn;
         private F16PageButton lpiBtn;
-        private F16PageButton gpsSendBtn;
-        private F16PageButton tgpSlewBtn;
+        private F16PageButton radarB3;
+        private F16PageButton radarB4;
         private UnityEvent pageActivated;
 
         private RawImage groundRadarImage;
@@ -692,8 +691,6 @@ namespace F16RealismMod
             }
 
             origUiScanRate = AnApg83RadarPatch.GetOrigScanRate(radarUI);
-            origAdvElev = radarUI.updateAdvElevation;
-            origAdvAz = radarUI.updateAdvAzimuth;
             origCanToggleAg = radarUI.canToggleAG;
             origAgMode = IsAgMode();
             origDoMultiTrack = radarUI.doMultiTrack;
@@ -740,9 +737,10 @@ namespace F16RealismMod
                 AnApg83RadarPatch.SyncLockingRadarRangeSqr(lockingRadar, lockingRadar.maxRange);
                 lockingRadar.chaffThreshold = F16Apg83Logic.AesaChaffThreshold;
             }
-            if (radarUI.elevationObjRect != null) radarUI.updateAdvElevation = true;
-            if (radarUI.leftAzimuthBoundsLine != null && radarUI.rightAzimuthBoundsLine != null)
-                radarUI.updateAdvAzimuth = true;
+            // MFDRadarOptions persists updateAdvElevation as the pilot's SLEW
+            // preference. Let the native switcher own both it and the azimuth UI.
+            if (scopeSwitcher != null && radarUI.radarCtrlr != null)
+                volume = new ViperRadarVolume(radarUI.radarCtrlr, scopeSwitcher);
             ApplyAesaPowerProfile();
 
             // 2. Build surface contact icon pools and wire native GPU GroundRadarDispatcher SAR
@@ -759,7 +757,7 @@ namespace F16RealismMod
             if (grDispatcher != null) grDispatcher.enabled = false;
             radarUI.OnToggledAGMode += HandleToggledAGMode;
 
-            // 4. Install bezel buttons: L1 AIR/GND, T3 LPI+/LPI- (T2 kept free for ViperAirToAirTGP), B3 GPS-S
+            // T2 remains available for TGP auto-slew. B3/B4 follow AIR vs GND.
             InstallRadarButtons();
             pageActivated = radarPage.OnActivatePage;
             pageActivated?.AddListener(RefreshButtonLabels);
@@ -819,31 +817,45 @@ namespace F16RealismMod
             lpiInfo.OnPress.AddListener(ToggleLpi);
             lpiBtn = new F16PageButton(radarPage, lpiInfo);
 
-            var gpsInfo = new MFDPage.MFDButtonInfo
-            {
-                button = MFD.MFDButtons.B3,
-                label = agNow ? "GPS-S" : string.Empty,
-                toolTip = "Send Locked or Cursor SAR Surface Target to GPS",
-                OnPress = new UnityEvent(),
-                OnHold = new UnityEvent(),
-                OnRelease = new UnityEvent()
-            };
-            gpsInfo.OnPress.AddListener(OnGpsSendPressed);
-            gpsSendBtn = new F16PageButton(radarPage, gpsInfo);
-
-            var tgpInfo = new MFDPage.MFDButtonInfo
-            {
-                button = MFD.MFDButtons.B4,
-                label = agNow ? "TGP" : string.Empty,
-                toolTip = "Slew Targeting Pod to Locked or Cursor SAR Target",
-                OnPress = new UnityEvent(),
-                OnHold = new UnityEvent(),
-                OnRelease = new UnityEvent()
-            };
-            tgpInfo.OnPress.AddListener(OnTgpSlewPressed);
-            tgpSlewBtn = new F16PageButton(radarPage, tgpInfo);
+            radarB3 = MakeRadarKey(MFD.MFDButtons.B3, OnRadarB3);
+            radarB4 = MakeRadarKey(MFD.MFDButtons.B4, OnRadarB4);
 
             RefreshButtonLabels();
+        }
+
+        private F16PageButton MakeRadarKey(MFD.MFDButtons slot, UnityAction action)
+        {
+            var key = new MFDPage.MFDButtonInfo
+            {
+                button = slot, label = string.Empty, toolTip = string.Empty,
+                OnPress = new UnityEvent(), OnHold = new UnityEvent(), OnRelease = new UnityEvent()
+            };
+            key.OnPress.AddListener(action);
+            return new F16PageButton(radarPage, key);
+        }
+
+        private bool CanAdjustSearch => volume != null && !radarUI.boresightMode &&
+            (lockingRadar == null || !lockingRadar.IsLocked());
+
+        private void OnRadarB3()
+        {
+            if (IsAgMode()) OnGpsSendPressed();
+            else if (CanAdjustSearch)
+            {
+                scopeSwitcher.ToggleManualElevation();
+                RefreshRadarFooter(false);
+            }
+        }
+
+        private void OnRadarB4()
+        {
+            if (IsAgMode()) OnTgpSlewPressed();
+            else if (CanAdjustSearch && volume.Recenter())
+            {
+                // Refresh the game's own elevation indicator and listeners at zero.
+                radarUI.radarCtrlr.OnElevationInput(0f);
+                RefreshRadarFooter(false);
+            }
         }
 
         private void OnAgModePressed()
@@ -994,6 +1006,7 @@ namespace F16RealismMod
         {
             if (radarUI == null) return;
             lastAgState = isAG;
+            volume?.SetGround(isAG);
             gpsFlashUntil = -1f;
             tgpFlashUntil = -1f;
 
@@ -1082,20 +1095,29 @@ namespace F16RealismMod
                 lpiBtn.Button.label = lpiEnabled ? "LPI+" : "LPI-";
                 lpiBtn.Refresh();
             }
-            if (gpsSendBtn != null)
+            RefreshRadarFooter(agNow);
+        }
+
+        private static void SetRadarKey(F16PageButton key, string label, string tip)
+        {
+            if (key.Button.label == label && key.Button.toolTip == tip) return;
+            key.Button.label = label;
+            key.Button.toolTip = tip;
+            key.Refresh();
+        }
+
+        private void RefreshRadarFooter(bool ground)
+        {
+            if (ground)
             {
-                string gpsLbl = agNow ? (Time.time < gpsFlashUntil ? "GPS*" : "GPS-S") : string.Empty;
-                gpsSendBtn.Button.label = gpsLbl;
-                lastGpsLabel = gpsLbl;
-                gpsSendBtn.Refresh();
+                SetRadarKey(radarB3, Time.time < gpsFlashUntil ? "GPS*" : "GPS-S", "Send Locked or Cursor SAR Surface Target to GPS");
+                SetRadarKey(radarB4, Time.time < tgpFlashUntil ? "TGP*" : "TGP", "Slew Targeting Pod to Locked or Cursor SAR Target");
+                return;
             }
-            if (tgpSlewBtn != null)
-            {
-                string tgpLbl = agNow ? (Time.time < tgpFlashUntil ? "TGP*" : "TGP") : string.Empty;
-                tgpSlewBtn.Button.label = tgpLbl;
-                lastTgpLabel = tgpLbl;
-                tgpSlewBtn.Refresh();
-            }
+            bool search = CanAdjustSearch;
+            bool slew = search && volume.Manual;
+            SetRadarKey(radarB3, search ? volume.SearchLabel : "", search ? "Search Bars / Elevation - Toggle FORWARD / SLEW" : "");
+            SetRadarKey(radarB4, slew ? "CTR" : "", slew ? "Recenter Radar Elevation on the Horizon" : "");
         }
 
         private void Update()
@@ -1109,18 +1131,10 @@ namespace F16RealismMod
             if (agNow != lastAgState)
             {
                 lastAgState = agNow;
+                volume?.SetGround(agNow);
                 RefreshButtonLabels();
             }
-            else if (agNow)
-            {
-                string desiredGps = Time.time < gpsFlashUntil ? "GPS*" : "GPS-S";
-                string desiredTgp = Time.time < tgpFlashUntil ? "TGP*" : "TGP";
-                if ((gpsSendBtn != null && !string.Equals(desiredGps, lastGpsLabel, StringComparison.Ordinal)) ||
-                    (tgpSlewBtn != null && !string.Equals(desiredTgp, lastTgpLabel, StringComparison.Ordinal)))
-                {
-                    RefreshButtonLabels();
-                }
-            }
+            else if (radarPage.isOpen) RefreshRadarFooter(agNow);
 
             if (agNow && grDispatcher != null)
             {
@@ -1493,7 +1507,10 @@ namespace F16RealismMod
             pageActivated = null;
             if (agModeBtn != null) agModeBtn.Button.OnPress.RemoveListener(OnAgModePressed);
             if (lpiBtn != null) lpiBtn.Button.OnPress.RemoveListener(ToggleLpi);
-            if (gpsSendBtn != null) gpsSendBtn.Button.OnPress.RemoveListener(OnGpsSendPressed);
+            if (radarB3 != null) radarB3.Button.OnPress.RemoveListener(OnRadarB3);
+            if (radarB4 != null) radarB4.Button.OnPress.RemoveListener(OnRadarB4);
+            volume?.Restore();
+            volume = null;
 
             try
             {
@@ -1517,11 +1534,11 @@ namespace F16RealismMod
                 if (friendlyGroundSprite != null) Destroy(friendlyGroundSprite);
                 if (enemyGroundTex != null) Destroy(enemyGroundTex);
                 if (friendlyGroundTex != null) Destroy(friendlyGroundTex);
-                tgpSlewBtn?.Restore();
-                gpsSendBtn?.Restore();
+                radarB4?.Restore();
+                radarB3?.Restore();
                 lpiBtn?.Restore();
                 agModeBtn?.Restore();
-                tgpSlewBtn = gpsSendBtn = lpiBtn = agModeBtn = null;
+                radarB4 = radarB3 = lpiBtn = agModeBtn = null;
                 tgpPage = null;
                 radarUI = null;
                 radarPage = null;
@@ -1558,8 +1575,6 @@ namespace F16RealismMod
             }
             if (radarUI == null) return;
             if (origUiScanRate > 0f) AnApg83RadarPatch.SetOrigScanRate(radarUI, origUiScanRate);
-            radarUI.updateAdvElevation = origAdvElev;
-            radarUI.updateAdvAzimuth = origAdvAz;
 
             if (ReferenceEquals(radarUI.enemyGroundTemplate, enemyGnd))
                 radarUI.enemyGroundTemplate = origEnemyTemplate;

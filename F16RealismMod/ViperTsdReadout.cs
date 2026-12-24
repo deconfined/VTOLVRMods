@@ -141,13 +141,27 @@ namespace F16RealismMod
             }
         }
 
+        private void UseSummaryRow()
+        {
+            if (!selectionGroup.activeSelf) return;
+            selectionGroup.SetActive(false);
+            summaryGroup.SetActive(true);
+        }
+
+        internal void ShowHoj(Vector3 direction, bool received)
+        {
+            UseSummaryRow();
+            lastTotal = lastAir = lastGround = -1;
+            summary[0].text = "RX JAM";
+            summary[1].text = "BRG " + Bearing(direction);
+            summary[2].text = "NO RANGE";
+            summary[3].text = received ? "HOJ" : "ACQ";
+            summary[3].color = received ? ViperMfdTable.Green : ViperMfdTable.Amber;
+        }
+
         internal void ShowSummary(int total, int air, int ground, bool soi)
         {
-            if (selectionGroup.activeSelf)
-            {
-                selectionGroup.SetActive(false);
-                summaryGroup.SetActive(true);
-            }
+            UseSummaryRow();
             if (total != lastTotal) summary[0].text = "TRKS " + total;
             if (air != lastAir) summary[1].text = "AIR " + air;
             if (ground != lastGround) summary[2].text = "GND " + ground;

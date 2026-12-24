@@ -17,12 +17,15 @@ All F-16C 3D models, cockpit, textures, audio, flight systems, and base aircraft
 | System | MFD Path / Button | Function |
 |---|---|---|
 | **AN/APG-83 SABR AESA** | `RADAR -> L1` | Cycle `AIR` / `GND` GPU SAR mode |
-| **AN/APG-83 LPI** | `RADAR -> T3` | Toggle `LPI+` / `LPI-` (leaves `T2` free for `TGP AUTO-SLEW`) |
+| **AN/APG-83 LPI** | `RADAR -> T3` | Starts at `LPI+`. Select `LPI-` for normal power. |
+| **Four-bar AIR search** | `RADAR -> B3` or `OPT -> L3` | Switch between nose-following `FORWARD` and manual `SLEW`. B3 shows bar count and scan center relative to the horizon. Both modes retain four bars. |
+| **Elevation recenter** | `RADAR -> B4` in `SLEW` | Move the throttle thumbstick vertically to adjust elevation. `CTR` requests 0° without changing azimuth or the saved mode. |
 | **SAR GPS Send / TGP** | `RADAR -> B3 / B4` (in `GND`) | `GPS-S` (`B3`) & `TGP` slew (`B4`) for locked, hovered, or cursor SAR ground points |
 | **Fused HSD / TSD** | `MFDHome -> T2 (TSD)` | Block 70 correlated HSD across `MFD1`, `MFD2`, and `Tall_MFD` |
+| **Received jamming** | `TSD -> R1 (HOJ)` | Tag a single amber `J` line or slew to a particular bearing first. Click favors an overlapping track; R1 favors the line. Cyan `H` follows the native receiver. `CLR` releases the tag. No range or IFF is implied. |
 | **CPD Mini-SMS Strip** | `Tall_MFD` lower pane (`ADI` bezel button toggles backup ADI/HSI) | Live Block 70 stores planform, outboard wingtip rails (`1`/`9`), chin/centerline pods, `RDY`/`SAFE`, gun & `CFT`/`CAT I/III` |
 | **Viper Shield EW** | `MFDHome -> T3 (EW)` | Internal AN/ALQ-254(V)1 mode (`DRFM / A-SAM / A-AIR / MAN / STBY`), XMIT consent, TX1/TX2 |
-| **ALQ-184 pod (HP 6)** | `EW -> L5 (POD)` | Use the cockpit `JAMMER` switch for power. `MAN` is independent; `AUTO` coordinates with Viper Shield. `XMIT` and `STOP` control transmission without changing power. |
+| **ALQ-184 pod (HP 6)** | `EW -> L5 (POD)` | A newly fitted pod starts in `AUTO` with Viper Shield. `L1` selects independent `MAN` control. The cockpit `JAMMER` switch controls power; `XMIT` and `STOP` control transmission. |
 | **Auto-GCAS / ACAS** | `OPT -> L5` | Cycle `AGCAS: NORM / LOW / OFF` (also governs Auto-ACAS & deep-stall recovery) |
 | **Block 70 / 72 Engine** | `OPT -> R5` | Switch `B70 GE` (`F110-GE-129`) / `B72 PW` (`F100-PW-229 EEP`) |
 | **450-gal CFTs** | Rearming Bay `E12 (CFT)` | Mount/unmount dorsal 450-gal Conformal Fuel Tanks (`+1,703 L`, `+270 kg` dry, live weight & TWR) |

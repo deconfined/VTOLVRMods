@@ -19,16 +19,30 @@ namespace F16RealismMod
         internal bool ManualControls(bool powered) => Mode == ViperPodMode.Manual && powered && Warm;
         internal string Label => Mode == ViperPodMode.Auto ? "AUTO" : "MAN";
 
+        private int panelProgram;
+
+        // Apply the default once per fitted pod. Power cycling is not a new fit.
+        internal void EquipmentChanged(bool fitted, int program)
+        {
+            Mode = fitted ? ViperPodMode.Auto : ViperPodMode.Manual;
+            panelProgram = program;
+            PowerChanged(false);
+        }
+
         internal void Cycle()
         {
             Mode = Mode == ViperPodMode.Manual ? ViperPodMode.Auto : ViperPodMode.Manual;
             Direct = false;
         }
 
-        internal void SelectProgram()
+        internal bool SelectProgram(int program, bool explicitSelection)
         {
+            // VRLever also publishes its unchanged state at startup and quickload.
+            if (!explicitSelection && program == panelProgram) return false;
+            panelProgram = program;
             Mode = ViperPodMode.Manual;
             Direct = false;
+            return true;
         }
 
         internal void PowerChanged(bool powered)

@@ -8,9 +8,11 @@ This guide walks through every avionics display, sensor, weapon mode, and cockpi
 [*][b]MFDHome -> T2 (TSD):[/b] Fused Block 70 HSD/TSD (common tactical picture)
 [*][b]MFDHome -> T3 (EW):[/b] AN/ALQ-254(V)1 Viper Shield Internal EW Suite
 [*][b]EW -> L5 (POD):[/b] Control the ALQ-184 when fitted on HP 6. L5 returns to EW.
+[*][b]TSD -> R1 (HOJ):[/b] Tag an incoming jammer bearing. R5 CLR releases it. L5 JAM still controls your own jammer.
 [*][b]Tall_MFD Lower Bezel (ADI):[/b] Toggle lower 6x2" CPD strip between Live Mini-SMS and stock ADI/HSI
 [*][b]RADAR -> L1 (AIR / GND):[/b] Toggle AN/APG-83 Air-to-Air vs. GPU Ground SAR (with A/A interleave)
-[*][b]RADAR -> T3 (LPI+):[/b] Toggle Low Probability of Intercept radar mode
+[*][b]RADAR -> T3:[/b] Toggle LPI (on at spawn).
+[*][b]RADAR (AIR) -> B3 / B4:[/b] B3 shows bars and elevation. Press it for FORWARD / SLEW. In SLEW, B4 CTR resets elevation.
 [*][b]RADAR (GND) -> B3 / B4:[/b] GPS-S (send target/cursor to GPS) | TGP (slew Sniper XR to target/cursor)
 [*][b]OPTION -> L5 (GCAS):[/b] Cycle Auto-GCAS / Auto-ACAS mode (NORM / LOW / OFF)
 [*][b]OPTION -> R5 (B70 / B72):[/b] Swap F110-GE-129 vs. F100-PW-229 engine (parked on ramp/deck only)
@@ -40,6 +42,14 @@ The F-16's center vertical pedestal display ([b]Tall_MFD[/b]) works like the rea
 [*]Track tags move around nearby symbols. When space runs out, only the text is hidden. The contact stays selectable at its symbol.
 [/list]
 
+[b]Received jamming and Home-on-Jam (HOJ):[/b]
+[list]
+[*]With radar power on, amber lines marked J show received jamming. Each line is a direction only. Its length does not indicate range, identity or allegiance.
+[*]Click a line with the TSD cursor, or press R1 HOJ for a single signal. With multiple signals, put the cursor on the desired line and press R1. A normal click favors a track at the same spot.
+[*]A valid tag switches the radar to AIR, releases conflicting locks and clears the previous TSD designation. You do not need the RADAR page open. The cyan H line follows the aircraft's HOJ receiver. ACQ means acquiring, HOJ* means signal received.
+[*]PICK means choose a line. FOV means the signal is outside the antenna's field. PWR means check radar power. LOST means the signal dropped. R5 CLR or selecting another track releases the TSD tag. A bearing is not an IFF check.
+[/list]
+
 [b]TSD Button Layout:[/b]
 [list]
 [*][b]L1 — DEP / CNTR:[/b] Switch between Depressed forward-looking view (±60° AESA arc) and Centered 360° compass view.
@@ -47,9 +57,10 @@ The F-16's center vertical pedestal display ([b]Tall_MFD[/b]) works like the rea
 [*][b]L3 — IRST* / IRST / NO IR:[/b] Toggle mounted Legion Pod IRST21 active/standby (header shows [b]IR+[/b] or [b]IR-[/b]).
 [*][b]L4 — LOCK:[/b] Commands a true APG-83 STT lock onto the selected airborne contact (syncs directly onto the RADAR MFD) or unlocks if already locked.
 [*][b]L5 — JAM:[/b] Immediately tasks Viper Shield EW to jam the selected threat emitter.
+[*][b]R1 — HOJ:[/b] Tag the incoming jamming line under the cursor. HOJ- means no signal available.
 [*][b]R2 / R3 — R+ / R-:[/b] Increase / decrease scope range.
 [*][b]R4 — DESIG:[/b] Designate selected track / cue weapons.
-[*][b]R5 — CLR:[/b] Clear current TSD selection (also clears paired ARAD emitter selection).
+[*][b]R5 — CLR:[/b] Release the TSD's HOJ tag or clear the current track and its paired ARAD selection.
 [*][b]B1 — TGP:[/b] Slew Sniper XR targeting pod directly onto the selected TSD track.
 [*][b]B2 — GPS-S:[/b] Send selected TSD track coordinates directly to your active GPS target group.
 [*][b]B3 — ALL / AIR / GND:[/b] ALL shows airborne and surface tracks together. AIR shows aircraft and missiles. GND shows ground units, SAMs and ships.
@@ -67,10 +78,13 @@ The F-16's center vertical pedestal display ([b]Tall_MFD[/b]) works like the rea
 [hr][/hr]
 
 [h2]3. AN/APG-83 SABR AESA Radar (RADAR MFD)[/h2]
-Keeps VTOL VR's familiar stock RADAR MFD layout and workflow intact, adding only four buttons:
+The RADAR page keeps the stock PPI and B-scope views. The bottom buttons change with AIR / GND mode.
 [list]
 [*][b]AESA Envelope:[/b] 105 km search / 85 km lock, 260°/s agile scan speed, frequency-hopping ECCM, and upgraded chaff rejection.
-[*][b]LPI Mode (T3 LPI+):[/b] Low Probability of Intercept waveform cuts enemy RWR detection/warning distance while keeping your radar tracking normally.
+[*][b]Four-bar AIR search:[/b] The radar remembers FORWARD or SLEW. Both sweep four bars. FORWARD follows the nose. In SLEW the throttle thumbstick moves the search volume up or down relative to the horizon.
+[*][b]B3 — search volume:[/b] 4B+8° means four bars centered eight degrees above the horizon. Press B3 or use RADAR -> OPT -> L3 to switch FORWARD / SLEW. The center stops short of the antenna limits so all four bars fit.
+[*][b]B4 — CTR:[/b] In SLEW, tap CTR to request level search without changing azimuth or switching modes. If contacts on the TSD are missing from RADAR, check the elevation first.
+[*][b]LPI Mode (T3):[/b] Starts at LPI+. Lower transmit power reduces your visibility to enemy warning receivers but can cost weak returns and SAR range. Press T3 for normal power (LPI-).
 [*][b]Native GPU Ground SAR (L1 AIR / GND):[/b] Switches between Air-to-Air and live 120° PPI Ground SAR mapping with 7x Spotlight zoom.
 [*][b]Simultaneous A/A + A/G Interleaving:[/b] While scanning the ground in [b]GND SAR[/b], the APG-83 keeps interleaving airborne scans in the background and feeding air threats straight into your TSD and Link-16.
 [*][b]Direct SAR Handoff (GND -> B3 GPS-S & B4 TGP):[/b] Sends coordinates or slews the Sniper XR pod to your locked SAR target, cursor-hovered blip, or even an empty terrain/runway point under your SAR cursor via terrain raycast.
@@ -100,9 +114,9 @@ Built directly into the Block 70/72 airframe — [b]no external jamming pod requ
 The pod has its own power and transmit consent. Coordination with Viper Shield is a simulated feature of this mod.
 [list]
 [*][b]Power — left console JAMMER switch only:[/b] Allow about seven seconds for startup. Switching off stops the pod without changing the selected mode or turning off internal Viper Shield.
-[*][b]L1 — MAN / AUTO:[/b] MAN uses the original cockpit programs or direct controls. AUTO coordinates all four transmitters. L5 BACK returns to EW.
+[*][b]L1 — AUTO / MAN:[/b] A newly fitted pod starts in AUTO. Select MAN for cockpit programs or direct controls. Cycling power keeps your choice. L5 BACK returns to EW.
 [*][b]L3 — XMIT:[/b] Toggle pod transmit consent after startup. XMIT* means armed, not necessarily transmitting. The pod normally arms after warm-up unless you pressed STOP.
-[*][b]For coordinated operation:[/b] Select AUTO, power the pod and check XMIT* on both pages. Use DRFM, A-SAM or A-AIR on EW. Viper Shield can hand mid/high-band contacts to the pod to free its own transmitters for low-band radars or contacts outside the pod's field of view.
+[*][b]For coordinated operation:[/b] Power the pod, leave it in AUTO and check XMIT* on both pages. Use DRFM, A-SAM or A-AIR on EW. Viper Shield can hand mid/high-band contacts to the pod to free its own transmitters for low-band radars or contacts outside the pod's field of view.
 [*][b]Pilot priority:[/b] A running TSD JAM or EW JAM TSD assignment keeps its internal channel. AUTO uses the remaining channels and reassesses coverage if the pod loses power or consent, or a contact moves out of view.
 [*][b]L4 — PGM:[/b] Returns control to the original panel. Press again to cycle 1 SAM, 2 AIR and 3 RGPO. Moving the physical program switch also takes back control.
 [*][b]Direct control in MAN:[/b] R1 selects TX1 or TX2. The highlighted row and arrow show the selected channel. B1 ARAD, B2 TSD, B3 TGP or B4 GPS assigns a target. Taking direct control stops the panel program on both channels. R2 changes waveform, R3 changes band, R4 starts or stops the selected channel, and R5 clears its target. Use NOISE for TGP and GPS.

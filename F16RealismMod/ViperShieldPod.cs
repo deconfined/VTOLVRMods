@@ -78,8 +78,7 @@ namespace F16RealismMod
             {
                 StopPod(true);
                 pod = next;
-                podControl.SelectProgram();
-                podControl.PowerChanged(false);
+                podControl.EquipmentChanged(pod != null, podPanel.Program.currentState);
                 podTx = 0;
                 podMessage = null;
                 Array.Clear(txAssignedTime, ViperChannelPlan.PairSize, ViperChannelPlan.PairSize);
@@ -110,11 +109,14 @@ namespace F16RealismMod
             RefreshPodPage();
         }
 
-        private void OnPodProgram(int state)
+        private void OnPodProgram(int state) => SelectPanelProgram(state, false);
+
+        private void SelectPanelProgram(int state, bool explicitSelection)
         {
             if (pod == null) return;
-            if (!podControl.NativeProgram) StopPod(true);
-            podControl.SelectProgram();
+            bool wasNative = podControl.NativeProgram;
+            if (!podControl.SelectProgram(state, explicitSelection)) return;
+            if (!wasNative) StopPod(true);
             nextEvalTime = Time.time;
             podMessage = null;
             RefreshPodPage();
@@ -157,7 +159,9 @@ namespace F16RealismMod
         {
             if (pod == null) return;
             int current = podPanel.Program.currentState;
-            podPanel.Program.RemoteSetState(podControl.NativeProgram ? (current + 2) % 3 : current);
+            int next = podControl.NativeProgram ? (current + 2) % 3 : current;
+            SelectPanelProgram(next, true);
+            podPanel.Program.RemoteSetState(next);
         }
 
         private void InhibitPod()
@@ -329,7 +333,7 @@ namespace F16RealismMod
             podHelp = view.Cell("Help", -17f, -30, 30, ViperMfdTable.Amber, size: 3.1f, height: 20f);
             podHelp.lineSpacing = 1.4f;
 
-            controlBtn = MakeEwBtn(page, MFD.MFDButtons.L1, "MAN", "Toggle ALQ-184 MAN / AUTO", CyclePodControl);
+            controlBtn = MakeEwBtn(page, MFD.MFDButtons.L1, podControl.Label, "Toggle ALQ-184 MAN / AUTO", CyclePodControl);
             consentBtn = MakeEwBtn(page, MFD.MFDButtons.L3, "XMIT", "Pod Transmit Consent", TogglePodConsent);
             programBtn = MakeEwBtn(page, MFD.MFDButtons.L4, "PGM", "Return to Panel / Cycle Program", CyclePodProgram);
             MakeEwBtn(page, MFD.MFDButtons.L5, "BACK", "Return to Viper Shield", ClosePodPage);

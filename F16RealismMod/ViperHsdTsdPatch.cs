@@ -341,7 +341,7 @@ namespace F16RealismMod
         }
     }
 
-    internal sealed class ViperHsdTsdController : MonoBehaviour
+    internal sealed partial class ViperHsdTsdController : MonoBehaviour
     {
         private const int InitialTrackIcons = 48;
         private const int MaxPooledGpsIcons = 16;
@@ -562,6 +562,7 @@ namespace F16RealismMod
 
         private void OnTscUnitSelected(TacticalSituationController.TSTargetInfo info)
         {
+            if (info != null) StopTsdHoj();
             TacticalSituationController.TSActorTargetInfo actorInfo = info as TacticalSituationController.TSActorTargetInfo;
             Actor selected = actorInfo != null ? actorInfo.actor : null;
             lastTscSelectedActor = selected;
@@ -807,10 +808,11 @@ namespace F16RealismMod
             lockBtn = MakeBtn(tsdPage, MFD.MFDButtons.L4, "LOCK", "Command APG-83 STT Lock on Selected Track", LockSelectedTrack);
             jamBtn = MakeBtn(tsdPage, MFD.MFDButtons.L5, "JAM", "Assign Selected Track to Viper Shield EW", JamSelectedTrack);
 
+            BindHoj();
             rPlusBtn = MakeBtn(tsdPage, MFD.MFDButtons.R2, "R+", "Increase HSD Range Scale", RangeUp);
             rMinusBtn = MakeBtn(tsdPage, MFD.MFDButtons.R3, "R-", "Decrease HSD Range Scale", RangeDown);
             desigBtn = MakeBtn(tsdPage, MFD.MFDButtons.R4, "DESIG", "Cycle Next Hostile Track", CycleNextHostile);
-            clrBtn = MakeBtn(tsdPage, MFD.MFDButtons.R5, "CLR", "Deselect Current Track", ClearSelection);
+            clrBtn = MakeBtn(tsdPage, MFD.MFDButtons.R5, "CLR", "Clear Selected Track or HOJ Bearing", ClearSelection);
             soiBtn = MakeBtn(tsdPage, MFD.MFDButtons.T5, "SOI", "Toggle Sensor of Interest", ToggleSoi);
 
             tgpBtn = MakeBtn(tsdPage, MFD.MFDButtons.B1, "TGP", "Slew Sniper XR TGP to Selected Track", SlewTgpToSelected);
@@ -1054,12 +1056,16 @@ namespace F16RealismMod
         private void OnTsdCursorClick()
         {
             if (tsc == null) return;
+            // Normal clicks retain the track hit area. R1 explicitly picks the
+            // bearing instead when a track is drawn on top of a jammer line.
             int bestIdx = trackPool.Pick(cursorPos);
-
-            if (bestIdx >= 0)
-                tsc.SelectTarget(bestIdx);
+            if (bestIdx >= 0) tsc.SelectTarget(bestIdx);
             else
-                tsc.Deselect();
+            {
+                int line = PickJamLine(false);
+                if (line >= 0) SelectJamLine(line);
+                else { ClearSelection(); return; }
+            }
 
             RefreshDisplay();
         }
@@ -1190,6 +1196,8 @@ namespace F16RealismMod
 
         private void ClearSelection()
         {
+            StopTsdHoj(tsc != null && tsc.SelectedIndex() < 0);
+            hojNoticeUntil = 0f;
             if (tsc != null) tsc.Deselect();
             RefreshDisplay();
         }
@@ -1515,6 +1523,8 @@ namespace F16RealismMod
             selectedRingRt.gameObject.SetActive(selectedSlot != null);
             if (selectedSlot != null) selectedRingRt.anchoredPosition = selectedSlot.UiPos;
 
+            UpdateJamLines(ownPos, fwdH, rightH);
+
             // Reserve every symbol before placing the selected tag, other tags, then GPS.
             // Crowding affects text only; picking still uses the original track positions.
             if (!declutter)
@@ -1534,7 +1544,10 @@ namespace F16RealismMod
             var sel = tsc.GetCurrentSelectionActorInfo();
             if (sel == null || sel.actor == null || !sel.actor.alive)
             {
-                readout.ShowSummary(trackPool.Count, airCount, groundCount, tsdPage.isSOI);
+                if (antenna && antenna.homingOnJam)
+                    readout.ShowHoj(antenna.hojDirection, antenna.avgHojSignal > 0f);
+                else
+                    readout.ShowSummary(trackPool.Count, airCount, groundCount, tsdPage.isSOI);
                 return;
             }
 
@@ -1950,6 +1963,7 @@ namespace F16RealismMod
                 tsdPage.OnActivatePage.RemoveListener(OnTsdActivated);
             }
 
+            ReleaseHoj();
             centerBtn?.Restore(); sarBtn?.Restore(); irstBtn?.Restore(); lockBtn?.Restore(); jamBtn?.Restore();
             rPlusBtn?.Restore(); rMinusBtn?.Restore(); desigBtn?.Restore(); clrBtn?.Restore(); soiBtn?.Restore();
             tgpBtn?.Restore(); gpsBtn?.Restore(); filtBtn?.Restore(); declBtn?.Restore();

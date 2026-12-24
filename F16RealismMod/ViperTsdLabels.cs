@@ -15,6 +15,19 @@ namespace F16RealismMod
         internal void Reserve(Vector2 pos, float halfWidth, float halfHeight) =>
             Mark(pos, halfWidth, halfHeight, false);
 
+        internal bool ReserveBearing(Vector2 origin, Vector2 tip)
+        {
+            // Test the tip against existing symbols before drawing the line into
+            // the grid. Reserving its bounding box would erase a whole sector.
+            bool showLetter = Mark(tip, 1.3f, 1.8f, true);
+            Vector2 delta = tip - origin;
+            int steps = Mathf.CeilToInt(Mathf.Max(Mathf.Abs(delta.x), Mathf.Abs(delta.y)));
+            Vector2 step = delta / steps;
+            for (int i = 1; i < steps; i++)
+                Reserve(origin + step * i, .25f, .25f);
+            return showLetter;
+        }
+
         private bool Mark(Vector2 pos, float halfWidth, float halfHeight, bool label)
         {
             int left = Mathf.FloorToInt(pos.x + Width * .5f - halfWidth);
