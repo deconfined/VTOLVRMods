@@ -29,7 +29,7 @@ The F-16's center vertical pedestal display ([b]Tall_MFD[/b]) works like the rea
 [*][b]Multi-Sensor Fusion:[/b] Correlates APG-83 A/A tracks, GND SAR/GMTI contacts, Viper Shield Digital RWR emitters, Sniper XR TGP locks, Legion Pod IRST21 passive tracks, GPS waypoints, and Link-16 datalink contacts onto one picture.
 [*][b]Strict Source Priority:[/b] [b]AESA > TGP > IRST > L16 > DRWR > RWR[/b]. If both your AESA radar and Legion Pod IRST21 track the same bandit, it displays as [b]AESA[/b] (higher-fidelity 3D range/Doppler) and automatically hands off to [b]IRST[/b] if radar drops or you go EMCON.
 [*][b]HUD & JHMCS:[/b] Select a track on the TSD to display its diamond. Look below the weapon count for EW transmission status and the next line for target source and range (e.g. [b]AESA 21NM[/b]). Off the HUD glass, JHMCS shows a compact tag (e.g. [b]I 4.2[/b]) beneath the diamond.
-[*][b]Launched weapons (Radar Guidance Realism):[/b] Look below the angle-of-attack readout. On the JATM and Malice, [b]P2[/b] means the second motor pulse is still in reserve. An asterisk beside the guidance mode (e.g. [b]ACT*[/b]) means it is burning. Both markers disappear after burnout.
+[*][b]Launched weapons (Radar Guidance Realism):[/b] Look below the angle-of-attack readout. On the JATM and Malice, [b]P1[/b] covers launch and coast until the motor fires again. [b]P2*[/b] means the second pulse is burning. [b]P2[/b] remains after burnout.
 [/list]
 
 [b]Reading the TSD:[/b]

@@ -18,7 +18,7 @@ namespace RadarGuidanceRealism
     {
         private static readonly List<ModernBvrFlight> Active = new List<ModernBvrFlight>(12);
         private static readonly List<ModernBvrHudTelemetry> Huds = new List<ModernBvrHudTelemetry>(4);
-        private static readonly Dictionary<Type, Pulse2Accessor> Pulse2Cache = new Dictionary<Type, Pulse2Accessor>(4);
+        private static readonly List<MonoBehaviour> MotorComponents = new List<MonoBehaviour>(16);
 
         private static readonly AccessTools.FieldRef<Missile, TacticalSituationController> DatalinkTscRef =
             AccessTools.FieldRefAccess<Missile, TacticalSituationController>("datalinkTSC");
@@ -28,12 +28,6 @@ namespace RadarGuidanceRealism
             AccessTools.FieldRefAccess<Missile, Actor>("<datalinkOnlyActor>k__BackingField");
         private static readonly AccessTools.FieldRef<Missile, bool> HojRef =
             AccessTools.FieldRefAccess<Missile, bool>("initiatedHojTravelDir");
-
-        private struct Pulse2Accessor
-        {
-            public PropertyInfo Waiting;
-            public PropertyInfo Burning;
-        }
 
         internal static int ActiveCount => Active.Count;
 
@@ -89,7 +83,6 @@ namespace RadarGuidanceRealism
                 if (Huds[i]) Huds[i].DestroyOverlay();
             }
             Huds.Clear();
-            Pulse2Cache.Clear();
         }
 
         internal static TacticalSituationController GetDatalinkTsc(Missile m) =>
@@ -98,37 +91,20 @@ namespace RadarGuidanceRealism
         internal static bool IsHojActive(Missile m) =>
             m && HojRef(m);
 
-        internal static void QueryDualPulseStatus(Missile m, out bool waiting, out bool burning)
+        // Both optional weapon mods put their motor on the projectile prefab. Bind once
+        // at launch, not on every HUD refresh, and never guess the phase from flight time.
+        internal static DualPulseReadout FindMotor(Missile missile)
         {
-            waiting = false;
-            burning = false;
-            if (!m) return;
-
-            MonoBehaviour[] comps = m.GetComponents<MonoBehaviour>();
-            for (int i = 0; i < comps.Length; i++)
+            missile.GetComponents(MotorComponents);
+            DualPulseReadout motor = default;
+            foreach (var component in MotorComponents)
             {
-                MonoBehaviour c = comps[i];
-                if (!c) continue;
-                Type t = c.GetType();
-                if (!Pulse2Cache.TryGetValue(t, out Pulse2Accessor acc))
-                {
-                    const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-                    PropertyInfo pWait = t.GetProperty("IsPulse2Waiting", flags);
-                    PropertyInfo pBurn = t.GetProperty("IsPulse2Burning", flags);
-                    acc = new Pulse2Accessor
-                    {
-                        Waiting = pWait != null && pWait.PropertyType == typeof(bool) ? pWait : null,
-                        Burning = pBurn != null && pBurn.PropertyType == typeof(bool) ? pBurn : null
-                    };
-                    Pulse2Cache[t] = acc;
-                }
-                if (acc.Waiting != null && (bool)acc.Waiting.GetValue(c, null))
-                    waiting = true;
-                if (acc.Burning != null && (bool)acc.Burning.GetValue(c, null))
-                    burning = true;
-                if (waiting || burning)
-                    return;
+                if (!component) continue;
+                motor = DualPulseReadout.Bind(component);
+                if (motor.Available) break;
             }
+            MotorComponents.Clear();
+            return motor;
         }
 
         internal static bool TryMidCourseRetarget(Missile missile, ModernAamClass aamClass)
@@ -201,6 +177,35 @@ namespace RadarGuidanceRealism
         }
     }
 
+    internal readonly struct DualPulseReadout
+    {
+        private readonly Func<bool> waiting;
+        private readonly Func<bool> burning;
+
+        private DualPulseReadout(MonoBehaviour motor, MethodInfo wait, MethodInfo burn)
+        {
+            waiting = (Func<bool>)wait.CreateDelegate(typeof(Func<bool>), motor);
+            burning = (Func<bool>)burn.CreateDelegate(typeof(Func<bool>), motor);
+        }
+
+        internal static DualPulseReadout Bind(MonoBehaviour motor)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var type = motor.GetType();
+            var wait = type.GetProperty("IsPulse2Waiting", flags)?.GetGetMethod(true);
+            if (wait?.ReturnType != typeof(bool)) return default;
+            var burn = type.GetProperty("IsPulse2Burning", flags)?.GetGetMethod(true);
+            return burn?.ReturnType == typeof(bool) ? new DualPulseReadout(motor, wait, burn) : default;
+        }
+
+        internal bool Available => waiting != null;
+
+        // Live flights with both signals false have spent pulse two. An absent motor
+        // has no phase at all, even on an aircraft with a different AIM-260 prefab.
+        internal MotorPhase Phase => !Available ? MotorPhase.Unknown :
+            waiting() ? MotorPhase.First : burning() ? MotorPhase.SecondBurn : MotorPhase.SecondCoast;
+    }
+
     /// <summary>
     /// Attached at launch to local AIM-120D, AIM-260A, and AIM-424 missiles to drive
     /// range-adaptive lofting and mid-course TSD retargeting until impact or miss.
@@ -209,6 +214,7 @@ namespace RadarGuidanceRealism
     {
         private Missile missile;
         private ModernAamClass aamClass;
+        private DualPulseReadout motor;
         private bool retargeted;
         private string hudMessageId;
 
@@ -220,6 +226,8 @@ namespace RadarGuidanceRealism
         {
             missile = m;
             aamClass = cls;
+            motor = cls == ModernAamClass.Aim260 || cls == ModernAamClass.Aim424
+                ? ModernBvrDatalink.FindMotor(m) : default;
             retargeted = false;
             hudMessageId = null;
             enabled = true;
@@ -255,21 +263,20 @@ namespace RadarGuidanceRealism
             missile.maxLoftAltOverT = altCap;
         }
 
-        internal string BuildTelemetryLine()
+        internal string BuildTelemetryLine(string native)
         {
             bool hasLink = ModernBvrDatalink.GetDatalinkTsc(missile) != null;
             bool hoj = ModernBvrDatalink.IsHojActive(missile);
             float tti = missile && missile.hasTarget ? missile.timeToImpact : -1f;
-            ModernBvrDatalink.QueryDualPulseStatus(missile, out bool p2Wait, out bool p2Burn);
             return PulseDopplerPhysics.FormatTwoWayTelemetry(
                 aamClass,
                 missile && missile.isPitbull,
                 hoj,
                 hasLink,
                 retargeted,
-                p2Wait,
-                p2Burn,
-                tti);
+                motor.Phase,
+                tti,
+                native);
         }
 
         private void OnDisable() => ModernBvrDatalink.Unregister(this);
@@ -288,16 +295,8 @@ namespace RadarGuidanceRealism
                 if (!flightIds.Contains(entry.Key)) output.Append(entry.Value).Append('\n');
         }
 
-        internal static void AppendFlight(StringBuilder output, string line, string native, float width)
+        internal static void AppendFlight(StringBuilder output, string line, float width)
         {
-            // HOJ reports received signal strength in place of a time estimate.
-            if (!string.IsNullOrEmpty(native))
-            {
-                if (native.EndsWith(" LOST", StringComparison.Ordinal)) line = native;
-                else if (native.Contains(" HOJ: ") && !line.Contains(" ACT"))
-                    line = native + (line.EndsWith(" P2", StringComparison.Ordinal) ? " P2" :
-                        line.IndexOf('*') >= 0 ? "*" : "");
-            }
             // Vera Mono advances 0.602 em. Size just this row to fit the stock 185-unit
             // wrapping label; unrelated messages retain their original font and spacing.
             int size = Math.Min(24, (int)((width - 2f) / (line.Length * 0.62f)));
@@ -367,13 +366,12 @@ namespace RadarGuidanceRealism
             for (int i = 0; i < shown; i++)
             {
                 if (i > 0) sb.Append('\n');
-                string line = airborne[i].BuildTelemetryLine();
+                var flight = airborne[i];
+                string native = null;
+                nativeMessages?.TryGetValue(flight.HudMessageId, out native);
+                string line = flight.BuildTelemetryLine(native);
                 if (nativeMessages == null) sb.Append(line);
-                else
-                {
-                    nativeMessages.TryGetValue(airborne[i].HudMessageId, out string native);
-                    ViperHudRows.AppendFlight(sb, line, native, telemetryText.rectTransform.rect.width);
-                }
+                else ViperHudRows.AppendFlight(sb, line, telemetryText.rectTransform.rect.width);
             }
             if (count > MaxLines)
                 sb.Append("\n+").Append(count - MaxLines).Append(" DL");

@@ -306,10 +306,27 @@ Assert-True (-not $retCls.Invoke($null, @($c120, [UnityEngine.Vector3]::zero, [U
 Assert-True ($retCls.Invoke($null, @($c260, [UnityEngine.Vector3]::zero, [UnityEngine.Vector3]::forward, [UnityEngine.Vector3]::new(0,0,220000), $true, $true, $true))) 'AIM-260A accepts retarget inside its 280 km range envelope'
 Assert-True (-not $retCls.Invoke($null, @($c424, [UnityEngine.Vector3]::zero, [UnityEngine.Vector3]::forward, [UnityEngine.Vector3]::new(0,0,-40000), $true, $true, $true))) 'Behind-missile candidate rejected for retargeting'
 
-Assert-True ($fmtCls.Invoke($null, @($c120, $false, $false, $true, $false, $false, $false, [float]19.4)) -eq '120D DL 19s') 'AIM-120D DL format exact (no P2)'
-Assert-True ($fmtCls.Invoke($null, @($c260, $false, $false, $true, $false, $true,  $false, [float]28.0)) -eq '260 DL 28s P2') 'AIM-260A DL format shows P2 reserve'
-Assert-True ($fmtCls.Invoke($null, @($c424, $true,  $false, $false, $false, $false, $true,  [float]9.2))  -eq '424 ACT* 9s') 'AIM-424 pitbull burning Pulse 2 format exact'
-Assert-True ($fmtCls.Invoke($null, @($c120, $false, $false, $true, $true,  $false, $false, [float]15.0)) -eq '120D RTG 15s') 'Retargeted AIM-120D format exact'
+$phaseType = $asm.GetType('RadarGuidanceRealism.MotorPhase', $true)
+$unknown = [Enum]::Parse($phaseType, 'Unknown')
+$first = [Enum]::Parse($phaseType, 'First')
+$secondBurn = [Enum]::Parse($phaseType, 'SecondBurn')
+$secondCoast = [Enum]::Parse($phaseType, 'SecondCoast')
+Assert-True ($fmtCls.Invoke($null, @($c120,$false,$false,$true,$false,$unknown,[float]19.4,$null)) -ceq '120D DL 19s') 'AIM-120D has no pulse label'
+Assert-True ($fmtCls.Invoke($null, @($c120,$false,$false,$true,$true,$unknown,[float]15,$null)) -ceq '120D RTG 15s') 'Retargeted AIM-120D format exact'
+foreach ($model in $c260,$c424) {
+    $id = if ($model -eq $c260) { '260' } else { '424' }
+    foreach ($case in @(
+        @($unknown, $false, 50, 'DL 50s'),
+        @($first, $false, 28, 'DL 28s P1'),
+        @($first, $true, 12, 'ACT 12s P1'),
+        @($secondBurn, $false, 29, 'DL 29s P2*'),
+        @($secondBurn, $true, 9, 'ACT 9s P2*'),
+        @($secondCoast, $true, 3, 'ACT 3s P2')
+    )) {
+        $line = $fmtCls.Invoke($null,@($model,$case[1],$false,$true,$false,$case[0],[float]$case[2],$null))
+        Assert-True ($line -ceq "$id $($case[3])") "Wrong motor phase for $model / $($case[0]): $line"
+    }
+}
 
 Write-Host '=== Suite 9: HOJ eligibility independent of two-way datalink ==='
 $hoj = $phys.GetMethod('SupportsEnhancedHoj', $allFlags)
@@ -344,18 +361,21 @@ Assert-True ($display.ToString().Contains('ENGINE LOCKED') -and $display.ToStrin
 Assert-True (!$display.ToString().Contains('T-25') -and !$display.ToString().Contains('HOJ:')) 'Suppress only countdowns matched to active flight IDs'
 Assert-True ($native['-19'] -ceq '260A T-25' -and $native.Count -eq 4) 'Stock messages must remain available for restoration'
 foreach ($case in @(
-    @('260 DL 25s P2', '260A T-25', '260 DL 25s P2'),
-    @('424 HOJ -- P2', '424 HOJ: 16k', '424 HOJ: 16k P2'),
-    @('260 HOJ* --', '260A HOJ: 55', '260A HOJ: 55*'),
-    @('424 ACT* 8s', '424 HOJ: 16k', '424 ACT* 8s'),
-    @('260 INS --', '260A LOST', '260A LOST'),
-    @('120D RTG 101s', $null, '120D RTG 101s'),
-    @('424 RTG 112s P2', '424 T-112', '424 RTG 112s P2')
+    @($c260, 'DL',  $first,        25, '260A T-25',    '260 DL 25s P1'),
+    @($c424, 'HOJ', $first,        -1, '424 HOJ: 16k', '424 HOJ: 16k P1'),
+    @($c260, 'HOJ', $secondBurn,   -1, '260A HOJ: 55', '260A HOJ: 55 P2*'),
+    @($c424, 'HOJ', $secondCoast,  -1, '424 HOJ: 16k', '424 HOJ: 16k P2'),
+    @($c424, 'ACT', $secondBurn,    8, '424 HOJ: 16k', '424 ACT 8s P2*'),
+    @($c260, 'INS', $first,        -1, '260A LOST',    '260A LOST'),
+    @($c120, 'RTG', $unknown,     101, $null,          '120D RTG 101s'),
+    @($c424, 'RTG', $secondBurn,  112, '424 T-112',    '424 RTG 112s P2*')
 )) {
     [void]$display.Clear()
-    $appendFlight.Invoke($null, @($display, $case[0], $case[1], [float]185.3))
+    $mode = $case[1]
+    $line = $fmtCls.Invoke($null, @($case[0],($mode -eq 'ACT'),($mode -eq 'HOJ'),($mode -ne 'INS'),($mode -eq 'RTG'),$case[2],[float]$case[3],$case[4]))
+    $appendFlight.Invoke($null, @($display, $line, [float]185.3))
     $ok = $display.ToString() -cmatch '^<size=(\d+)>([^<\r\n]+)</size>$'
-    Assert-True ($ok -and $Matches[2] -ceq $case[2]) "Unexpected combined native countdown: $display"
+    Assert-True ($ok -and $Matches[2] -ceq $case[5]) "Unexpected combined native countdown: $display"
     Assert-True ([int]$Matches[1] * $Matches[2].Length * 0.602 -lt 185.3) "Status wraps in the Viper HUD message box: $display"
 }
 

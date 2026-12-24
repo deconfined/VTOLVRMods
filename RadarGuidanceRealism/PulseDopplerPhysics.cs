@@ -18,6 +18,8 @@ namespace RadarGuidanceRealism
         Aim424 = 3
     }
 
+    public enum MotorPhase { Unknown, First, SecondBurn, SecondCoast }
+
     public struct AirTargetKinematicSample
     {
         public Vector3 RadarPosition;
@@ -566,17 +568,24 @@ namespace RadarGuidanceRealism
             bool isHoj,
             bool hasDatalink,
             bool retargeted,
-            bool pulse2Waiting,
-            bool pulse2Burning,
-            float timeToImpactSec)
+            MotorPhase phase,
+            float timeToImpactSec,
+            string native = null)
         {
-            string tag = GetModernAamTag(aamClass);
             string mode = isHoj ? "HOJ" : isPitbull ? "ACT" : !hasDatalink ? "INS" : retargeted ? "RTG" : "DL";
-            string burnMark = pulse2Burning ? "*" : "";
-            string reserve = pulse2Waiting ? " P2" : "";
+            string pulse = phase == MotorPhase.First ? " P1" : phase == MotorPhase.SecondBurn ? " P2*" :
+                phase == MotorPhase.SecondCoast ? " P2" : "";
+
+            // The F-16 reports HOJ signal strength instead of TTI. Keep the phase on
+            // that row too, but never replace an active seeker lock with a stale signal.
+            if (!string.IsNullOrEmpty(native))
+            {
+                if (native.EndsWith(" LOST", StringComparison.Ordinal)) return native;
+                if (mode != "ACT" && native.Contains(" HOJ: ")) return native + pulse;
+            }
             int secs = timeToImpactSec > 0f && timeToImpactSec < 999f ? Mathf.RoundToInt(timeToImpactSec) : -1;
             string tti = secs >= 0 ? secs + "s" : "--";
-            return tag + " " + mode + burnMark + " " + tti + reserve;
+            return GetModernAamTag(aamClass) + " " + mode + " " + tti + pulse;
         }
 
         private static float Clamp01(float v)

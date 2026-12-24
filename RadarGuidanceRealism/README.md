@@ -23,7 +23,8 @@ On the F-16, modern missile status replaces the matching countdown below the ang
 
 ### AIM-120D, AIM-260A and AIM-424 (v1.2.0)
 
-- **Shared HUD:** up to four missiles appear together, ordered by estimated time to impact. `+N DL` counts additional missiles. `DL` means datalink, `RTG` retargeted, `ACT` active seeker lock, `HOJ` home-on-jam, and `INS` no active datalink. On compatible dual-pulse missiles, `P2` means the second pulse is in reserve and `*` means it is burning.
+- **Shared HUD:** up to four missiles appear together, ordered by estimated time to impact. `+N DL` counts additional missiles. `DL` means datalink, `RTG` retargeted, `ACT` active seeker lock, `HOJ` home-on-jam, and `INS` no active datalink.
+- **JATM and Malice motor phase:** `P1` covers launch and the coast before relight. `P2*` appears when the motor actually fires again. After burnout, `P2` stays on the row. Seeker activation alone does not change the phase. The AIM-120D and missiles without motor telemetry have no phase label.
 - **Conditional retargeting:** before the seeker takes over, a linked missile can switch to a different eligible hostile air track selected on the TSD if its original target is destroyed or lost. Changing selection alone does not redirect a missile with a valid target.
 - **Adaptive loft:** the missile adjusts its climb based on range, altitude and missile type, then flattens its flight path near the target or when the seeker takes over.
 

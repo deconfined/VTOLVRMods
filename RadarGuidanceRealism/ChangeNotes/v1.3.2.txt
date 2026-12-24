@@ -1,0 +1,5 @@
+v1.3.2 — JATM and Malice motor phase indicators
+
+- AIM-260A and AIM-424 in-flight rows now show P1 from launch through the coast before the motor fires again. Going pitbull alone does not change the marker.
+- At relight the marker switches to P2*. The asterisk shows that the second pulse is burning. After burnout the row keeps P2.
+- On the F-16 the phase appears alongside the countdown or home-on-jam signal strength below the angle-of-attack readout. The AIM-120D stays unmarked.
