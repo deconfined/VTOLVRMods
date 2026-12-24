@@ -2,4 +2,7 @@
   <PropertyGroup>
     <VtolModules>UnityEngine.PhysicsModule;UnityEngine.AudioModule;UnityEngine.UI;UnityEngine.UIModule;UnityEngine.TextRenderingModule</VtolModules>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\TacticalDisplay\*.cs" Link="TacticalDisplay\%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>

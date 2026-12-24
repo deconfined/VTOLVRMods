@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using HarmonyLib;
+using TacticalDisplay;
 using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.UI;
@@ -282,7 +283,7 @@ namespace F16RealismMod
         private float nextUiRefreshTime;
 
         // Dedicated EW MFD page
-        private F16RegisteredMfdPage registeredEwPage;
+        private MfdRegistration registeredEwPage;
         private Text ewMode, ewConsent, ewSource, ewHts;
         private Text[] ewTx0, ewTx1, ewPodTx0, ewPodTx1;
         private GameObject ewPodGroup;
@@ -290,7 +291,7 @@ namespace F16RealismMod
         private RectTransform drwrGroup;
         private GameObject drwrTable;
         private Text drwrCount;
-        private readonly Text[][] drwrRows = new Text[ViperMfdTable.ThreatLimit][];
+        private readonly Text[][] drwrRows = new Text[MfdTable.ThreatLimit][];
         private F16PageButton modeBtn, xmitBtn, tx0Btn, tx1Btn, jamSelBtn, stopAllBtn;
 
         // Cockpit forward-dash ECM XMIT lamp & collimated HUD annunciator
@@ -698,7 +699,7 @@ namespace F16RealismMod
                 }
                 if (collHud == null) return;
 
-                hudEwText = ViperHudColumn.Create(collHud, "ViperShieldHudIndicator", ViperHudColumn.EwY);
+                hudEwText = HudColumn.Create(collHud, "ViperShieldHudIndicator", HudColumn.EwY);
                 hudEwRoot = hudEwText.gameObject;
             }
             catch (Exception ex)
@@ -942,48 +943,48 @@ namespace F16RealismMod
             bg.color = Color.black;
             bg.raycastTarget = false;
 
-            return F16VehicleUtil.CreateRuntimeMfdPage(pageGo, pageName, false);
+            return MfdUi.CreateRuntimeMfdPage(pageGo, pageName, false);
         }
 
         private void BuildEwMfdPage(Transform localTf)
         {
-            MFDManager mgr = F16VehicleUtil.FindPrimaryMfdManager(localTf);
+            MFDManager mgr = MfdUi.FindPrimaryMfdManager(localTf);
             if (mgr == null) return;
 
-            Font font = F16VehicleUtil.FindCockpitFont(localTf);
+            Font font = MfdUi.FindCockpitFont(localTf);
             MFDPage ewPage = CreateEwPage(mgr, "F16_ViperShield_EWPage", "ewShield");
-            var view = new ViperMfdTable(ewPage.GetComponent<RectTransform>(), font);
-            view.Cell("Title", 40f, -30, 30, ViperMfdTable.Green, size: 3.6f).text = "AN/ALQ-254 VIPER SHIELD";
+            var view = new MfdTable(ewPage.GetComponent<RectTransform>(), font);
+            view.Cell("Title", 40f, -30, 30, MfdTable.Green, size: 3.6f).text = "AN/ALQ-254 VIPER SHIELD";
             ewMode = view.Cell("Mode", 33f, -30, -19, Color.white, TextAnchor.MiddleLeft, 3f);
             ewConsent = view.Cell("Consent", 33f, -17, -1, Color.white, size: 3f);
             ewSource = view.Cell("Source", 33f, 1, 20, Color.white, size: 3f);
-            ewHts = view.Cell("HTS", 33f, 22, 30, ViperMfdTable.Green, TextAnchor.MiddleRight, 3f);
+            ewHts = view.Cell("HTS", 33f, 22, 30, MfdTable.Green, TextAnchor.MiddleRight, 3f);
 
-            view.Header(ViperMfdTable.Transmitters, 26.5f);
-            ewTx0 = view.Row(ViperMfdTable.Transmitters, 20.3f, ViperMfdTable.Cyan);
-            ewTx1 = view.Row(ViperMfdTable.Transmitters, 14.5f, ViperMfdTable.Cyan);
+            view.Header(MfdTable.Transmitters, 26.5f);
+            ewTx0 = view.Row(MfdTable.Transmitters, 20.3f, MfdTable.Cyan);
+            ewTx1 = view.Row(MfdTable.Transmitters, 14.5f, MfdTable.Cyan);
 
             var external = view.Group("ALQ184");
             ewPodGroup = external.Root.gameObject;
-            external.Band("PodBand", 8f, ViperMfdTable.PodBand);
-            external.Cell("Pod", 8f, -30, -10, ViperMfdTable.Amber, TextAnchor.MiddleLeft).text = "ALQ-184";
-            ewPodMode = external.Cell("Control", 8f, -8, 8, ViperMfdTable.Amber);
-            ewPodStatus = external.Cell("Status", 8f, 10, 30, ViperMfdTable.Amber, TextAnchor.MiddleRight, 3f);
-            ewPodTx0 = external.Row(ViperMfdTable.Transmitters, 1.9f, ViperMfdTable.Amber);
-            ewPodTx1 = external.Row(ViperMfdTable.Transmitters, -3.9f, ViperMfdTable.Amber);
+            external.Band("PodBand", 8f, MfdTable.PodBand);
+            external.Cell("Pod", 8f, -30, -10, MfdTable.Amber, TextAnchor.MiddleLeft).text = "ALQ-184";
+            ewPodMode = external.Cell("Control", 8f, -8, 8, MfdTable.Amber);
+            ewPodStatus = external.Cell("Status", 8f, 10, 30, MfdTable.Amber, TextAnchor.MiddleRight, 3f);
+            ewPodTx0 = external.Row(MfdTable.Transmitters, 1.9f, MfdTable.Amber);
+            ewPodTx1 = external.Row(MfdTable.Transmitters, -3.9f, MfdTable.Amber);
 
             var drwr = view.Group("DRWR");
             drwrGroup = drwr.Root;
-            drwr.Band("Rule", -7.3f, ViperMfdTable.Green, .24f);
-            drwr.Cell("Threats", -10.7f, -30, 7, ViperMfdTable.Heading, TextAnchor.MiddleLeft).text = "DRWR THREATS";
-            drwrCount = drwr.Cell("Count", -10.7f, 9, 30, ViperMfdTable.Green, TextAnchor.MiddleRight);
+            drwr.Band("Rule", -7.3f, MfdTable.Green, .24f);
+            drwr.Cell("Threats", -10.7f, -30, 7, MfdTable.Heading, TextAnchor.MiddleLeft).text = "DRWR THREATS";
+            drwrCount = drwr.Cell("Count", -10.7f, 9, 30, MfdTable.Green, TextAnchor.MiddleRight);
             var tracks = drwr.Group("Tracks");
             drwrTable = tracks.Root.gameObject;
-            tracks.Header(ViperMfdTable.Threats, -16.6f);
+            tracks.Header(MfdTable.Threats, -16.6f);
             for (int i = 0; i < drwrRows.Length; i++)
             {
-                var row = tracks.Row(ViperMfdTable.Threats, ViperMfdTable.FirstThreatY - i * ViperMfdTable.ThreatPitch,
-                    ViperMfdTable.Amber);
+                var row = tracks.Row(MfdTable.Threats, MfdTable.FirstThreatY - i * MfdTable.ThreatPitch,
+                    MfdTable.Amber);
                 row[0].text = (i + 1).ToString();
                 drwrRows[i] = row;
             }
@@ -996,7 +997,7 @@ namespace F16RealismMod
             stopAllBtn = MakeEwBtn(ewPage, MFD.MFDButtons.R2, "STOP", "Stop All Jamming", StopAllJamming);
 
             ewPage.OnActivatePage.AddListener(RefreshEwPageDisplay);
-            registeredEwPage = new F16RegisteredMfdPage(mgr, ewPage, MFD.MFDButtons.T3, "EW", "AN/ALQ-254(V)1 Viper Shield EW", "JAMMER");
+            registeredEwPage = new MfdRegistration(mgr, ewPage, MFD.MFDButtons.T3, "EW", "AN/ALQ-254(V)1 Viper Shield EW", "JAMMER");
             BuildPodPage(mgr, font);
             RefreshEwPageDisplay();
         }
@@ -1053,7 +1054,7 @@ namespace F16RealismMod
             if (ewPodGroup.activeSelf != fitted)
             {
                 ewPodGroup.SetActive(fitted);
-                drwrGroup.anchoredPosition = fitted ? Vector2.zero : new Vector2(0f, ViperMfdTable.PodOffset);
+                drwrGroup.anchoredPosition = fitted ? Vector2.zero : new Vector2(0f, MfdTable.PodOffset);
             }
             if (fitted)
             {
@@ -1066,7 +1067,7 @@ namespace F16RealismMod
             int total = sortedThreats.Count;
             int shown = Math.Min(total, drwrRows.Length);
             drwrCount.text = total == 0 ? "CLEAR" : total > shown ? shown + " OF " + total : total.ToString();
-            drwrCount.color = total == 0 ? ViperMfdTable.Green : ViperMfdTable.Amber;
+            drwrCount.color = total == 0 ? MfdTable.Green : MfdTable.Amber;
             if (drwrTable.activeSelf != (shown > 0)) drwrTable.SetActive(shown > 0);
             for (int i = 0; i < drwrRows.Length; i++)
             {
@@ -1079,7 +1080,7 @@ namespace F16RealismMod
                 row[2].text = ViperShieldLogic.BandLabel(threat.Band);
                 row[3].text = Mathf.RoundToInt(threat.DistanceMeters / 1000f).ToString();
                 row[4].text = threat.IsLocked ? "LOCK" : "TRK";
-                row[4].color = threat.IsLocked ? ViperMfdTable.Lock : ViperMfdTable.Amber;
+                row[4].color = threat.IsLocked ? MfdTable.Lock : MfdTable.Amber;
             }
         }
 
@@ -1090,7 +1091,7 @@ namespace F16RealismMod
             row[0].text = ViperShieldLogic.ChannelLabel(idx, selected);
             bool active = tx != null && tx.isTransmitting;
             row[1].text = active ? "XMIT" : tx == null ? "N/A" : idle;
-            row[1].color = active ? ViperMfdTable.Green : ViperMfdTable.Dim;
+            row[1].color = active ? MfdTable.Green : MfdTable.Dim;
             if (tx == null)
             {
                 row[2].text = row[3].text = row[4].text = "---";

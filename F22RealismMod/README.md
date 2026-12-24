@@ -12,6 +12,29 @@
 
 All F-22A 3D models, cockpit, textures, audio, flight systems, and base aircraft work belong 100% to **Cmbersome**, **Microsoft Word (NotBoris)**, **Danku**, and contributors on the original [F-22A Raptor (3496539010)](https://steamcommunity.com/sharedfiles/filedetails/?id=3496539010) mod.
 
+## Fused TSD and targeting
+
+Open **HOME → T3 TSD** on any of the four main displays. The fused page uses the Raptor’s own tactical controller and HUD symbols. No F-16 mod, Legion Pod or targeting pod is required. **B5 BASE** opens the original TSD for its HUD layers, radar power and scan controls. **R5 FUSE** on that page returns to the fused display.
+
+| Control | Function |
+| --- | --- |
+| T5 SOI | Slew with the thumbstick and click to designate. The bottom row changes from visible counts to identity, bearing, range, altitude, Mach and source. |
+| L1 DEP / CNTR, R2 / R3 | Change centering and range. The 160 km outer scale also accommodates long-range Link 16 and sea-search tracks. |
+| L2 LPI, L3 SAR | Toggle the same APG-77 LPI and surface-search settings used by the other pages. The header shows radar mode, scan bars or lock status and onboard EW transmission. |
+| L4 LOCK, B1 PNT | Command or release a hard lock, or toggle the native automatic POINT mode. A surface lock does not authorize an air-to-air shot. |
+| L5 JAM | Assign a known hostile emitter to a free forward mid/high-band DRFM channel. Press again on that target to release it. With no selection, STOP releases the page’s assignments. |
+| R1 HOJ | Select incoming jamming, not your own transmitter. With a single signal press R1; for multiple signals put the cursor on the desired amber J line first. R1 favors the bearing over a coincident track. |
+| R4 DESIG, R5 CLR | Cycle visible hostiles or clear the current designation. |
+| B2 GPS-S, B3 filter, B4 DECL | Send a valid surface or slow-target fix, select ALL / AIR / GND, or declutter the scope. GPS- means no usable fix. |
+
+**APG77** and **SAR** mark local radar fixes. **ALR94** is a triangulated passive fix, **ESM** a passive report, **VIS** a visual report and **L16** a shared track. Air labels use E, V or L for these non-radar sources.
+
+**HUD / HMCS:** Below the weapon count, the selected track shows its best available source and range, even with the TSD closed. **AESA** means APG-77 air radar, **SAR** surface radar, **ESM** ALR-94, **L16** Link 16 and **VIS** visual. A local radar return replaces a link-only indication automatically. Off the glass, the helmet adds a short tag below the existing symbol (`AESA 28NM` → `A 28`). Bearing-only reports show degrees, not distance. A received jammer shows `HOJ 174°` / `H 174°`; the bearing clears during acquisition or signal loss.
+
+When you select a jammer on **RADAR or TSD**, a successful HOJ acquisition command clears the previous TSD aircraft designation and conflicting radar locks. ACQ means the receiver is searching; HOJ* and a cyan H indicate a received signal. The bearing gives neither range nor identification. Select another track to hand control back; losing the signal does not restore the old target.
+
+With Radar Guidance Realism installed, the AIM-120D, AIM-260A and AIM-424 share the native HUD countdown area below angle of attack instead of drawing a duplicate list over the weapon readout.
+
 ## Version History
 
 ### v1.0.0 — Initial Release

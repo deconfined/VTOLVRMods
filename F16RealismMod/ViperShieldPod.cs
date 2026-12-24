@@ -1,4 +1,5 @@
 using System;
+using TacticalDisplay;
 using UnityEngine;
 using UnityEngine.UI;
 using PodTarget = RadarJammer.JTransmitter.TargetModes;
@@ -12,7 +13,7 @@ namespace F16RealismMod
         private ViperPodPanel podPanel;
         private RadarJammer pod;
         private int podTx;
-        private F16RegisteredMfdPage registeredPodPage;
+        private MfdRegistration registeredPodPage;
         private F16PageButton podButton, controlBtn, consentBtn, programBtn;
         private F16PageButton[] manualButtons;
         private F16PageButton channelBtn, waveformBtn, bandBtn, startBtn, clearBtn;
@@ -318,19 +319,19 @@ namespace F16RealismMod
         private void BuildPodPage(MFDManager manager, Font font)
         {
             var page = CreateEwPage(manager, "F16_ALQ184_PodPage", "ewPod");
-            var view = new ViperMfdTable(page.GetComponent<RectTransform>(), font);
-            view.Cell("Title", 40f, -30, 30, ViperMfdTable.Green, size: 3.6f).text = "AN/ALQ-184   /   HP 6";
-            view.Band("PodBand", 32f, ViperMfdTable.PodBand);
-            podModeText = view.Cell("Control", 32f, -30, -18, ViperMfdTable.Amber, TextAnchor.MiddleLeft);
-            podOwnerText = view.Cell("Owner", 32f, -16, 8, ViperMfdTable.Amber, size: 3f);
-            podStatus = view.Cell("Status", 32f, 10, 30, ViperMfdTable.Amber, TextAnchor.MiddleRight, 3f);
+            var view = new MfdTable(page.GetComponent<RectTransform>(), font);
+            view.Cell("Title", 40f, -30, 30, MfdTable.Green, size: 3.6f).text = "AN/ALQ-184   /   HP 6";
+            view.Band("PodBand", 32f, MfdTable.PodBand);
+            podModeText = view.Cell("Control", 32f, -30, -18, MfdTable.Amber, TextAnchor.MiddleLeft);
+            podOwnerText = view.Cell("Owner", 32f, -16, 8, MfdTable.Amber, size: 3f);
+            podStatus = view.Cell("Status", 32f, 10, 30, MfdTable.Amber, TextAnchor.MiddleRight, 3f);
 
-            view.Header(ViperMfdTable.Transmitters, 22.5f);
-            podSelection = view.Band("SelectedTx", ViperMfdTable.PodTx1Y, new Color(.035f, .14f, .18f), 6.5f);
-            podTx0 = view.Row(ViperMfdTable.Transmitters, ViperMfdTable.PodTx1Y, ViperMfdTable.Cyan);
-            podTx1 = view.Row(ViperMfdTable.Transmitters, ViperMfdTable.PodTx2Y, ViperMfdTable.Cyan);
-            view.Band("Rule", -3f, ViperMfdTable.Green, .24f);
-            podHelp = view.Cell("Help", -17f, -30, 30, ViperMfdTable.Amber, size: 3.1f, height: 20f);
+            view.Header(MfdTable.Transmitters, 22.5f);
+            podSelection = view.Band("SelectedTx", MfdTable.PodTx1Y, new Color(.035f, .14f, .18f), 6.5f);
+            podTx0 = view.Row(MfdTable.Transmitters, MfdTable.PodTx1Y, MfdTable.Cyan);
+            podTx1 = view.Row(MfdTable.Transmitters, MfdTable.PodTx2Y, MfdTable.Cyan);
+            view.Band("Rule", -3f, MfdTable.Green, .24f);
+            podHelp = view.Cell("Help", -17f, -30, 30, MfdTable.Amber, size: 3.1f, height: 20f);
             podHelp.lineSpacing = 1.4f;
 
             controlBtn = MakeEwBtn(page, MFD.MFDButtons.L1, podControl.Label, "Toggle ALQ-184 MAN / AUTO", CyclePodControl);
@@ -340,7 +341,7 @@ namespace F16RealismMod
             MakeEwBtn(page, MFD.MFDButtons.B5, "STOP", "Inhibit Both Pod Transmitters", InhibitPod);
             page.OnActivatePage.AddListener(RefreshPodPage);
             page.OnDeactivatePage.AddListener(registeredEwPage.Page.ClearSubpage);
-            registeredPodPage = new F16RegisteredMfdPage(manager, page);
+            registeredPodPage = new MfdRegistration(manager, page);
         }
 
         // Removing a button also clears the live MFD's callbacks. A blank label alone
@@ -418,7 +419,7 @@ namespace F16RealismMod
             podOwnerText.text = podControl.NativeProgram ? "PGM " + ViperPodControl.ProgramLabel(podPanel.Program.currentState) :
                 podControl.Direct ? "DIRECT" : "VIPER SHIELD";
             podStatus.text = PodStatusLabel(out string idle);
-            podSelection.anchoredPosition = new Vector2(0f, podTx == 0 ? ViperMfdTable.PodTx1Y : ViperMfdTable.PodTx2Y);
+            podSelection.anchoredPosition = new Vector2(0f, podTx == 0 ? MfdTable.PodTx1Y : MfdTable.PodTx2Y);
             SetTransmitterRow(podTx0, pod, 0, idle, podTx == 0);
             SetTransmitterRow(podTx1, pod, 1, idle, podTx == 1);
             podHelp.text = podMessage != null && Time.time < podMessageUntil ? podMessage :

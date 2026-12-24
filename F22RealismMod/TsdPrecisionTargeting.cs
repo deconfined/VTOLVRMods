@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using HarmonyLib;
+using TacticalDisplay;
 using UnityEngine;
 using UnityEngine.Events;
 
@@ -51,16 +52,7 @@ namespace F22RealismMod
             if (actorInfo == null || actorInfo.actor == null)
                 return;
 
-            Actor actor = actorInfo.actor;
-            Actor.Roles role = actor.role != Actor.Roles.None ? actor.role : actor.finalCombatRole;
-            bool isSurface = (role == Actor.Roles.Ground || role == Actor.Roles.GroundArmor || role == Actor.Roles.Ship);
-            bool isSlow = actor.velocity.sqrMagnitude < 25f;
-
-            float conf = actorInfo.confidence;
-            bool hasValidConf = !float.IsNaN(conf) && conf >= 0.05f;
-            bool hasFix = actorInfo.bestSource > TacticalSituationController.DataSources.RWR || hasValidConf;
-
-            bool shouldShow = (isSurface || isSlow) && hasFix;
+            bool shouldShow = HasGpsFix(actorInfo);
             if (tsd.gpsSendButtonObj.activeSelf != shouldShow)
             {
                 var button = tsd.gpsSendButtonObj;
@@ -72,6 +64,14 @@ namespace F22RealismMod
                 }
                 button.SetActive(shouldShow);
             }
+        }
+
+        internal static bool HasGpsFix(TacticalSituationController.TSActorTargetInfo info)
+        {
+            Actor actor = info.actor;
+            if (!actor || !actor.alive) return false;
+            Actor.Roles role = actor.role != Actor.Roles.None ? actor.role : actor.finalCombatRole;
+            return ScopeLogic.HasGpsFix(role, actor.velocity.sqrMagnitude, info.bestSource, info.confidence);
         }
 
         public static void ApplyToF22Instance(GameObject f22Root)
@@ -99,10 +99,12 @@ namespace F22RealismMod
 
             // 2. Attach APG-77 SAR ground/surface controller
             sar.InitializeForVehicle(f22Root);
+            TacticalScope.Attach(f22Root);
         }
 
         internal static void Cleanup()
         {
+            TacticalScope.Cleanup();
             foreach (var controller in Resources.FindObjectsOfTypeAll<RaptorApg77SarController>())
             {
                 if (controller == null) continue;
@@ -222,9 +224,11 @@ namespace F22RealismMod
             }
 
             myActor = f22Root.GetComponent<Actor>();
-            radar = f22Root.GetComponentInChildren<Radar>(true);
             tsc = localTf.GetComponentInChildren<TacticalSituationController>(true)
                   ?? f22Root.GetComponentInChildren<TacticalSituationController>(true);
+            // Use the APG-77 feeding the pilot's TSC, never a seeker on a loaded rail.
+            var ui = localTf.GetComponentInChildren<MFDRadarUI>(true);
+            radar = ui && ui.playerRadar ? ui.playerRadar : tsc ? tsc.radar : null;
 
             // Locate the TSD MFDPage and wire the L3 "SAR" toggle button
             MFDPage[] pages = localTf.GetComponentsInChildren<MFDPage>(true);
@@ -289,7 +293,7 @@ namespace F22RealismMod
             }
         }
 
-        private string GetSarLabel()
+        internal string GetSarLabel()
         {
             if (!sarEnabled)
                 return "SAR";

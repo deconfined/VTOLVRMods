@@ -1,11 +1,11 @@
 using System;
 using UnityEngine;
 
-namespace F16RealismMod
+namespace TacticalDisplay
 {
     // One occupancy grid per scope, reused for every refresh. Marks and cursor
     // always win. Only text is relocated or omitted, never the underlying track.
-    internal sealed class ViperTsdLabels
+    internal sealed class TsdLabels
     {
         internal const int Width = 77, Height = 76;
         private readonly bool[] occupied = new bool[Width * Height];

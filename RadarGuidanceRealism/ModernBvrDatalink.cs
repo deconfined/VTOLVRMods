@@ -283,11 +283,19 @@ namespace RadarGuidanceRealism
         private void OnDestroy() => ModernBvrDatalink.Unregister(this);
     }
 
-    // The F-16 already has a missile countdown below AoA. HUDMessages keys those rows
+    // The F-16 and F-22A have a missile countdown below AoA. HUDMessages keys those rows
     // by missile instance ID. Only replace rows for our own shots, never the backing
     // messages, so the game retains its warnings, lifecycle and pitbull notifications.
-    internal static class ViperHudRows
+    internal static class CountdownHudRows
     {
+        // Match the aircraft designation, not a weapon's parenthesized owner.
+        internal static bool UsesCountdown(string aircraft) =>
+            !string.IsNullOrEmpty(aircraft) &&
+            (aircraft.StartsWith("F-16", StringComparison.OrdinalIgnoreCase) ||
+             aircraft.StartsWith("Viper", StringComparison.OrdinalIgnoreCase) ||
+             (aircraft.StartsWith("F-22A", StringComparison.OrdinalIgnoreCase) &&
+              (aircraft.Length == 5 || aircraft[5] == '(' || aircraft[5] == ' ')));
+
         internal static void AppendUntracked(StringBuilder output, Dictionary<string, string> messages,
             HashSet<string> flightIds)
         {
@@ -318,6 +326,7 @@ namespace RadarGuidanceRealism
         private Text telemetryText;
         private GameObject telemetryObj;
         private float nextUpdate;
+        private bool countdownLayout;
         private Dictionary<string, string> nativeMessages;
         private HashSet<string> flightIds;
         private string nativeText, mergedText;
@@ -359,7 +368,7 @@ namespace RadarGuidanceRealism
                 if (mergedText == null || redrawn) nativeText = telemetryText.text;
                 flightIds.Clear();
                 for (int i = 0; i < count; i++) flightIds.Add(airborne[i].HudMessageId);
-                ViperHudRows.AppendUntracked(sb, nativeMessages, flightIds);
+                CountdownHudRows.AppendUntracked(sb, nativeMessages, flightIds);
             }
 
             int shown = count < MaxLines ? count : MaxLines;
@@ -370,8 +379,8 @@ namespace RadarGuidanceRealism
                 string native = null;
                 nativeMessages?.TryGetValue(flight.HudMessageId, out native);
                 string line = flight.BuildTelemetryLine(native);
-                if (nativeMessages == null) sb.Append(line);
-                else ViperHudRows.AppendFlight(sb, line, telemetryText.rectTransform.rect.width);
+                if (countdownLayout) CountdownHudRows.AppendFlight(sb, line, telemetryText.rectTransform.rect.width);
+                else sb.Append(line);
             }
             if (count > MaxLines)
                 sb.Append("\n+").Append(count - MaxLines).Append(" DL");
@@ -388,18 +397,22 @@ namespace RadarGuidanceRealism
             var wm = weaponInfo.wm;
             var external = wm.actor.GetComponentInParent<ExternalVehicleInfo>();
             string aircraft = external && !string.IsNullOrEmpty(external.vehicleName) ? external.vehicleName : wm.actor.name;
-            bool isViper = aircraft.IndexOf("F-16", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                           aircraft.StartsWith("Viper", StringComparison.OrdinalIgnoreCase);
-            if (isViper)
+            countdownLayout = CountdownHudRows.UsesCountdown(aircraft);
+            nativeMessages = null;
+            nativeText = mergedText = null;
+            if (countdownLayout)
             {
                 var messages = wm.vm ? wm.vm.hudMessages : null;
                 if (!messages && weaponInfo.transform.parent)
                     messages = weaponInfo.transform.parent.Find("HUDMessages")?.GetComponent<HUDMessages>();
-                if (messages && messages.messageText && messages.messageText.supportRichText &&
-                    AccessTools.Field(typeof(HUDMessages), "messages")?.GetValue(messages) is Dictionary<string, string> rows)
+                if (messages && messages.messageText)
                 {
+                    // If the cockpit owns this space but can't be merged, leave it stock.
+                    if (!messages.messageText.supportRichText ||
+                        !(AccessTools.Field(typeof(HUDMessages), "messages")?.GetValue(messages) is Dictionary<string, string> rows))
+                        return;
                     nativeMessages = rows;
-                    flightIds = new HashSet<string>();
+                    if (flightIds == null) flightIds = new HashSet<string>();
                     telemetryText = messages.messageText;
                     return;
                 }
@@ -417,16 +430,21 @@ namespace RadarGuidanceRealism
             rt.pivot = srcRt.pivot;
             rt.localRotation = srcRt.localRotation;
             rt.localScale = srcRt.localScale;
-            rt.sizeDelta = new Vector2(Mathf.Max(srcRt.sizeDelta.x, 190f), 110f);
 
-            if (isViper)
+            if (countdownLayout)
             {
-                // A replacement cockpit without HUDMessages still needs to leave the
-                // ammo, EW and target rows clear. Anchor at the stock countdown origin.
+                // Without HUDMessages, mirror the stock label below AoA. On the Raptor
+                // its center is (-393, -274.3) and its 185.3 x 321.6 rect scales by .7912.
                 rt.pivot = new Vector2(1f, 1f);
+                rt.sizeDelta = new Vector2(185.3f, 321.6f);
+                rt.localScale = srcRt.localScale * 0.7912f;
                 rt.anchoredPosition = new Vector2(-320f, -147f);
             }
-            else rt.anchoredPosition = srcRt.anchoredPosition + new Vector2(0f, -78f);
+            else
+            {
+                rt.sizeDelta = new Vector2(Mathf.Max(srcRt.sizeDelta.x, 190f), 110f);
+                rt.anchoredPosition = srcRt.anchoredPosition + new Vector2(0f, -78f);
+            }
 
             telemetryText = telemetryObj.AddComponent<Text>();
             telemetryText.font = src.font;
@@ -434,7 +452,7 @@ namespace RadarGuidanceRealism
             telemetryText.fontSize = Mathf.Max(14, Mathf.RoundToInt(src.fontSize * 0.68f));
             telemetryText.material = src.material;
             telemetryText.color = src.color;
-            telemetryText.alignment = src.alignment == TextAnchor.MiddleRight ||
+            telemetryText.alignment = countdownLayout || src.alignment == TextAnchor.MiddleRight ||
                                       src.alignment == TextAnchor.UpperRight ||
                                       src.alignment == TextAnchor.LowerRight
                 ? TextAnchor.UpperRight
@@ -442,7 +460,7 @@ namespace RadarGuidanceRealism
             telemetryText.horizontalOverflow = HorizontalWrapMode.Overflow;
             telemetryText.verticalOverflow = VerticalWrapMode.Overflow;
             telemetryText.raycastTarget = false;
-            telemetryText.supportRichText = false;
+            telemetryText.supportRichText = countdownLayout;
             telemetryObj.SetActive(false);
         }
 

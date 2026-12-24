@@ -28,6 +28,8 @@ Use Windows, PowerShell 7, a current .NET SDK, VTOL VR and the VTOL VR Mod Loade
 
 The build writes only `<Mod>.dll`, `<Mod>.pdb` and `item.json` to `artifacts\<Mod>` by default. For non-default installations, `-DependenciesPath` accepts a directory with `Game` and `Loader` subdirectories containing the managed references. For direct `dotnet build`, set `VtolManaged` and `ModLoaderManaged` to the two managed directories.
 
+Changes in `Shared/TacticalDisplay/` build and test both `F16RealismMod` and `F22RealismMod`. Each aircraft ships its own copy in its DLL; neither requires the other at runtime.
+
 ## Release one mod
 
 1. Set that project's version in `Properties/AssemblyInfo.cs` or its `.csproj`. Add `<Mod>/ChangeNotes/vX.Y.Z.txt` with plain text, one unindented bullet per line, no Markdown or BBCode. Update the listing in `<Mod>/workshop.json` and the source thumbnail if needed.

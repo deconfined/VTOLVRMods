@@ -1,11 +1,11 @@
 using UnityEngine;
 using UnityEngine.UI;
 
-namespace F16RealismMod
+namespace TacticalDisplay
 {
     // All coordinates are in the MFD's 100-unit square. Column edges are shared by
     // headers and data so a different cockpit font cannot move a neighbouring field.
-    internal sealed class ViperMfdTable
+    internal sealed class MfdTable
     {
         internal const float Width = 60f;
         internal const float DataSize = 3.25f;
@@ -63,20 +63,20 @@ namespace F16RealismMod
         private readonly Font font;
         internal readonly RectTransform Root;
 
-        internal ViperMfdTable(RectTransform root, Font font)
+        internal MfdTable(RectTransform root, Font font)
         {
             Root = root;
             this.font = font;
         }
 
-        internal ViperMfdTable Group(string name)
+        internal MfdTable Group(string name)
         {
             var go = new GameObject(name, typeof(RectTransform));
             go.layer = Root.gameObject.layer;
             var rt = go.GetComponent<RectTransform>();
             rt.SetParent(Root, false);
             rt.sizeDelta = Root.sizeDelta;
-            return new ViperMfdTable(rt, font);
+            return new MfdTable(rt, font);
         }
 
         internal RectTransform Band(string name, float y, Color color, float height = 5.2f,

@@ -1,0 +1,5 @@
+- Open HOME T3 on any main display for the new fused TSD. Press B5 BASE for the original TSD and its HUD settings, or R5 FUSE to return.
+- The new scope combines APG-77 air and surface radar, ALR-94, Link 16 and visual reports. It includes a 160 km range scale, POINT tracking, GPS-S and controls for the two forward jammer channels.
+- The HUD shows the best available source and range below the weapon count, even with the TSD closed. Off the glass, the helmet adds a short tag beneath the existing target symbol.
+- Select incoming jamming on RADAR or with TSD R1 HOJ. If several bearings are visible, put the cursor on the desired amber J line before pressing R1. L5 JAM controls your own transmitters.
+- A successful HOJ selection clears competing radar and datalink targets so the next shot follows your selection. The HUD and helmet show a bearing, never a range, only while receiving the signal. Losing it does not restore the previous target.

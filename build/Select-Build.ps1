@@ -47,6 +47,11 @@ if (-not $allMods) {
             $publisher = $true
             continue
         }
+        if ($path.StartsWith('Shared/TacticalDisplay/', [StringComparison]::Ordinal)) {
+            $changed['F16RealismMod'] = $true
+            $changed['F22RealismMod'] = $true
+            continue
+        }
         $slash = $path.IndexOf('/')
         if ($slash -gt 0 -and $catalog.Contains($path.Substring(0, $slash))) {
             $changed[$path.Substring(0, $slash)] = $true

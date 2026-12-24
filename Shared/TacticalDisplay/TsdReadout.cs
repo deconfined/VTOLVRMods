@@ -1,14 +1,14 @@
 using System.Globalization;
 using UnityEngine;
 using UnityEngine.UI;
-using Column = F16RealismMod.ViperMfdTable.Column;
+using Column = TacticalDisplay.MfdTable.Column;
 using Units = MeasurementManager.DistanceModes;
 
-namespace F16RealismMod
+namespace TacticalDisplay
 {
     // The 77 x 76 scope stays intact. The top strip fits between HOME and SOI;
     // the lower strip fits between the scope mask and the CPD's raised bottom keys.
-    internal sealed class ViperTsdReadout
+    internal sealed class TsdReadout
     {
         internal const float StatusY = 44.7f;
         internal const float DetailY = -38.5f;
@@ -30,7 +30,7 @@ namespace F16RealismMod
             new Column("Range", -7.4f, 7.6f, TextAnchor.MiddleRight),
             new Column("Altitude", 9.2f, 17.2f, TextAnchor.MiddleRight),
             new Column("Mach", 18.8f, 26.9f, TextAnchor.MiddleRight),
-            new Column("Source", 28.5f, 37.5f)
+            new Column("Source", 28.1f, 37.5f)
         };
         internal static readonly Column[] Summary =
         {
@@ -38,7 +38,7 @@ namespace F16RealismMod
             new Column("Ground", 1f, 17f), new Column("SOI", 19f, 37.5f)
         };
 
-        private static readonly Color Passive = new Color(1f, .58f, .95f);
+        internal static readonly Color Passive = new Color(1f, .58f, .95f);
         private static readonly Color Strip = new Color(.025f, .115f, .095f);
         private static readonly Color Divider = new Color(.18f, .48f, .38f);
         private readonly Text[] status, detail, summary;
@@ -48,25 +48,25 @@ namespace F16RealismMod
         private string lastEw, lastIdentity;
         private int lastTotal = -1, lastAir = -1, lastGround = -1;
 
-        internal ViperTsdReadout(RectTransform root, Font font)
+        internal TsdReadout(RectTransform root, Font font)
         {
-            var page = new ViperMfdTable(root, font);
+            var page = new MfdTable(root, font);
             status = StripRow(page, Status, StatusY, StatusSize);
             status[1].text = "L16";
-            status[1].color = ViperMfdTable.Cyan;
+            status[1].color = MfdTable.Cyan;
             var selected = page.Group("SelectedTrack");
             selectionGroup = selected.Root.gameObject;
             detail = StripRow(selected, Detail, DetailY, DetailSize);
-            detail[1].color = detail[2].color = ViperMfdTable.Amber;
+            detail[1].color = detail[2].color = MfdTable.Amber;
             var idle = page.Group("TrackCounts");
             summaryGroup = idle.Root.gameObject;
             summary = StripRow(idle, Summary, DetailY, DetailSize);
-            summary[1].color = ViperMfdTable.Cyan;
-            summary[2].color = ViperMfdTable.Amber;
+            summary[1].color = MfdTable.Cyan;
+            summary[2].color = MfdTable.Amber;
             selectionGroup.SetActive(false);
         }
 
-        private static Text[] StripRow(ViperMfdTable page, Column[] columns, float y, float size)
+        private static Text[] StripRow(MfdTable page, Column[] columns, float y, float size)
         {
             float left = columns[0].Left, right = columns[columns.Length - 1].Right;
             page.Band("Strip", y, Strip, StripHeight, right - left + 1f, (left + right) * .5f);
@@ -86,7 +86,7 @@ namespace F16RealismMod
             }
         }
 
-        private static string ScaleUnit(Units units) =>
+        internal static string ScaleUnit(Units units) =>
             units == Units.Feet ? "KFT" : units == Units.Miles ? "MI" : units == Units.NautMiles ? "NM" : "KM";
 
         internal static string ScaleLabel(float meters, Units units)
@@ -106,8 +106,11 @@ namespace F16RealismMod
             return ScaleValue(meters, units).ToString("0.00", CultureInfo.InvariantCulture) + ScaleUnit(units);
         }
 
+        internal static int BearingDegrees(Vector3 delta) =>
+            (Mathf.RoundToInt(Mathf.Atan2(delta.x, delta.z) * Mathf.Rad2Deg) + 360) % 360;
+
         internal static string Bearing(Vector3 delta) =>
-            ((Mathf.RoundToInt(Mathf.Atan2(delta.x, delta.z) * Mathf.Rad2Deg) + 360) % 360).ToString("000", CultureInfo.InvariantCulture) + "°";
+            BearingDegrees(delta).ToString("000", CultureInfo.InvariantCulture) + "°";
 
         internal static string Identity(string identity, string fallback)
         {
@@ -118,7 +121,7 @@ namespace F16RealismMod
             return name.Replace('\n', ' ').Replace('\r', ' ').Replace('\t', ' ').ToUpperInvariant();
         }
 
-        internal void UpdateStatus(float range, Units units, Text inner, Text outer, bool lpi, bool pod, bool ir, string ew)
+        internal void UpdateScale(float range, Units units, Text inner, Text outer)
         {
             if (range != lastRange || units != lastUnits)
             {
@@ -129,15 +132,19 @@ namespace F16RealismMod
                 inner.text = Mathf.RoundToInt(full * .5f).ToString();
                 outer.text = Mathf.RoundToInt(full).ToString();
             }
-            status[2].text = lpi ? "LPI+" : "LPI-";
-            status[2].color = lpi ? ViperMfdTable.Green : ViperMfdTable.Dim;
-            status[3].text = !pod ? "--" : ir ? "IR+" : "IR-";
-            status[3].color = pod && ir ? Passive : ViperMfdTable.Dim;
+        }
+
+        internal void UpdateSensors(string mode, Color modeColor, string sensor, Color sensorColor, string ew)
+        {
+            status[2].text = mode;
+            status[2].color = modeColor;
+            status[3].text = sensor;
+            status[3].color = sensorColor;
             if (lastEw != ew)
             {
                 lastEw = ew;
                 status[4].text = "EW:" + ew;
-                status[4].color = ew == "RDY" ? ViperMfdTable.Dim : ViperMfdTable.Green;
+                status[4].color = ew == "RDY" || ew == "OFF" ? MfdTable.Dim : MfdTable.Green;
             }
         }
 
@@ -156,7 +163,7 @@ namespace F16RealismMod
             summary[1].text = "BRG " + Bearing(direction);
             summary[2].text = "NO RANGE";
             summary[3].text = received ? "HOJ" : "ACQ";
-            summary[3].color = received ? ViperMfdTable.Green : ViperMfdTable.Amber;
+            summary[3].color = received ? MfdTable.Green : MfdTable.Amber;
         }
 
         internal void ShowSummary(int total, int air, int ground, bool soi)
@@ -169,7 +176,7 @@ namespace F16RealismMod
             lastAir = air;
             lastGround = ground;
             summary[3].text = soi ? "SOI ACT" : "SOI OFF";
-            summary[3].color = soi ? ViperMfdTable.Green : ViperMfdTable.Dim;
+            summary[3].color = soi ? MfdTable.Green : MfdTable.Dim;
         }
 
         internal void ShowTrack(string identity, string fallback, Vector3 delta, int altitudeKft,
@@ -186,14 +193,15 @@ namespace F16RealismMod
                 lastIdentity = name;
                 detail[0].text = Identity(identity, fallback);
             }
-            detail[0].color = friendly ? ViperMfdTable.Cyan : Color.white;
+            detail[0].color = friendly ? MfdTable.Cyan : Color.white;
             detail[1].text = Bearing(delta);
             detail[2].text = TrackRange(delta.magnitude, lastUnits);
             detail[3].text = altitudeKft + "K";
             detail[4].text = "M" + mach.ToString("0.0", CultureInfo.InvariantCulture);
             detail[5].text = source;
-            detail[5].color = source == "IRST" ? Passive : source == "L16" ? ViperMfdTable.Cyan :
-                source == "RWR" || source == "DRWR" ? ViperMfdTable.Amber : ViperMfdTable.Green;
+            detail[5].color = source == "IRST" || source == "VIS" ? Passive :
+                source == "L16" ? MfdTable.Cyan :
+                source == "RWR" || source == "DRWR" || source == "ALR94" || source == "ESM" ? MfdTable.Amber : MfdTable.Green;
         }
     }
 }

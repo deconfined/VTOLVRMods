@@ -1,0 +1,2 @@
+- On the F-22A, AIM-120D, AIM-260A and AIM-424 flight updates now use the native countdown area below the angle-of-attack readout instead of a second list over the weapon display.
+- Each missile has one row alongside existing HUD warnings. Home-on-jam signal strength and JATM and Malice motor phase indicators remain visible.

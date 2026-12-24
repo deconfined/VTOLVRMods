@@ -13,7 +13,7 @@ The AIM-120C, AIM-120D, AIM-260A JATM and AIM-424 Malice can search for a radar 
 
 The AIM-120C keeps its one-way datalink. The AIM-54 and AIM-7 retain their stock HOJ behavior. JATM and Malice work without Radar Guidance Realism, using the game's native HOJ behavior.
 
-On the F-16, modern missile status replaces the matching countdown below the angle-of-attack readout. It keeps the game's HOJ signal strength and leaves the upper-left column for weapon, EW and selected-target information. A friendly lock during handoff is logged with `(HOJ)`; this does not prevent friendly fire.
+On the F-16 and F-22A, each modern missile's status appears in place of its countdown below the angle-of-attack readout. The HUD keeps warnings and HOJ signal strength visible and leaves the upper-left column for weapon, EW and selected-target information. A friendly lock during handoff is logged with `(HOJ)`; this does not prevent friendly fire.
 
 ### Active radar seekers and chaff (v1.1.0)
 

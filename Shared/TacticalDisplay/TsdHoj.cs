@@ -3,10 +3,18 @@ using UnityEngine;
 using UnityEngine.UI;
 using Transmitter = RadarJammer.JTransmitter;
 
-namespace F16RealismMod
+#if RAPTOR
+using PageButton = F22RealismMod.F22PageButton;
+using RadarPatch = F22RealismMod.AirGroundRadarPatch;
+#else
+using PageButton = F16RealismMod.F16PageButton;
+using RadarPatch = F16RealismMod.AnApg83RadarPatch;
+#endif
+
+namespace TacticalDisplay
 {
     // A receiver bearing is a direction, never a TSC contact or a range estimate.
-    internal sealed class ViperJamPlot
+    internal sealed class JamPlot
     {
         internal const float Start = 3f;
         private const float Inset = 3.5f;
@@ -57,8 +65,8 @@ namespace F16RealismMod
             Vector2 axis = new Vector2(Vector3.Dot(direction, right), Vector3.Dot(direction, forward));
             if (axis.sqrMagnitude < .0001f) return;
             // Extend to the mask, not the selected range ring. DEP has less room aft.
-            float vertical = ViperTsdLabels.Height * .5f - Inset - (axis.y < 0f ? -ownY : ownY);
-            float scale = Mathf.Max(Mathf.Abs(axis.x) / (ViperTsdLabels.Width * .5f - Inset), Mathf.Abs(axis.y) / vertical);
+            float vertical = TsdLabels.Height * .5f - Inset - (axis.y < 0f ? -ownY : ownY);
+            float scale = Mathf.Max(Mathf.Abs(axis.x) / (TsdLabels.Width * .5f - Inset), Mathf.Abs(axis.y) / vertical);
             Vector2 tip = axis / scale;
             // Multiple channels from a pod can lie on the same line. The live
             // antenna solution is inserted first and wins over its received echoes.
@@ -86,7 +94,7 @@ namespace F16RealismMod
         }
     }
 
-    internal sealed partial class ViperHsdTsdController
+    internal sealed partial class TacticalScope
     {
         private sealed class JamLine
         {
@@ -94,10 +102,10 @@ namespace F16RealismMod
             internal Text Letter;
         }
 
-        private readonly ViperJamPlot jamPlot = new ViperJamPlot();
+        private readonly JamPlot jamPlot = new JamPlot();
         private readonly List<JamLine> jamLines = new List<JamLine>(4);
         private HomeOnJamAntenna antenna;
-        private F16PageButton hojButton;
+        private PageButton hojButton;
         private bool tsdOwnsHoj;
         private string hojNotice;
         private float hojNoticeUntil;
@@ -117,7 +125,6 @@ namespace F16RealismMod
             if (antenna) antenna.OnHOJStopped -= OnHojStopped;
             StopTsdHoj();
             antenna = null;
-            hojButton?.Restore();
             hojButton = null;
             jamPlot.Clear();
             jamLines.Clear();
@@ -157,7 +164,7 @@ namespace F16RealismMod
             if (tx == null || !tx.rj || !tx.transform || !tx.isTransmitting) return false;
             Radar radar = radarUI.playerRadar;
             float error = tx.mode == RadarJammer.TransmitModes.DRFM ? tx.drfmFrequency - radar.GetFrequency() : 0f;
-            if (!ViperJamPlot.MatchesReceiver(tx.mode, tx.emBand, antenna.emBand, error, VTOLVRConstants.DRFM_FREQ_FILTER_WIDTH)) return false;
+            if (!JamPlot.MatchesReceiver(tx.mode, tx.emBand, antenna.emBand, error, VTOLVRConstants.DRFM_FREQ_FILTER_WIDTH)) return false;
             // The receiver already excludes self, burn-through and masked sources.
             // Recheck line of sight on a tag, not on every draw of its cached list.
             return tx.GetSignalStrength(origin, recheckPath, false) > .0001f;
@@ -192,7 +199,7 @@ namespace F16RealismMod
             hojButton.Refresh();
         }
 
-        private void DrawJamLine(int index, ViperJamPlot.Ray ray)
+        private void DrawJamLine(int index, JamPlot.Ray ray)
         {
             if (index == jamLines.Count)
             {
@@ -209,13 +216,13 @@ namespace F16RealismMod
             Vector2 tip = origin + ray.Tip;
             float length = ray.Tip.magnitude;
             var rt = line.Stem.rectTransform;
-            rt.anchoredPosition = origin + ray.Tip * (ViperJamPlot.Start / length);
-            rt.sizeDelta = new Vector2(selected ? .58f : .32f, length - ViperJamPlot.Start - 2f);
+            rt.anchoredPosition = origin + ray.Tip * (JamPlot.Start / length);
+            rt.sizeDelta = new Vector2(selected ? .58f : .32f, length - JamPlot.Start - 2f);
             rt.localEulerAngles = new Vector3(0f, 0f, -Mathf.Atan2(ray.Tip.x, ray.Tip.y) * Mathf.Rad2Deg);
-            line.Stem.color = selected ? ViperMfdTable.Cyan : new Color(1f, .65f, .15f, .7f);
+            line.Stem.color = selected ? MfdTable.Cyan : new Color(1f, .65f, .15f, .7f);
             line.Stem.enabled = true;
             line.Letter.text = selected ? "H" : "J";
-            line.Letter.color = selected ? ViperMfdTable.Cyan : ViperMfdTable.Amber;
+            line.Letter.color = selected ? MfdTable.Cyan : MfdTable.Amber;
             line.Letter.rectTransform.anchoredPosition = tip;
             line.Letter.enabled = declutter ? selected : labels.ReserveBearing(origin, tip);
         }
@@ -250,20 +257,20 @@ namespace F16RealismMod
             if (!myActor.jammerReceiver.GetIncomingTransmitters().Contains(tx) || !Received(tx, origin, true))
             { HojNotice("LOST"); return; }
             Vector3 direction = (tx.transform.position - origin).normalized;
-            if (!ViperJamPlot.InField(direction, antenna.hojTf.parent.forward, antenna.fovLimit))
+            if (!JamPlot.InField(direction, antenna.hojTf.parent.forward, antenna.fovLimit))
             { HojNotice("FOV"); return; }
 
-            Vector3 point = ViperJamPlot.RadarPoint(ViperJamPlot.Horizontal(direction), radarUI.playerRadar.radarTransform.parent.forward);
+            Vector3 point = JamPlot.RadarPoint(JamPlot.Horizontal(direction), radarUI.playerRadar.radarTransform.parent.forward);
             if (point.sqrMagnitude < .0001f) { HojNotice("FOV"); return; }
 
             // As with TSD LOCK, change domain only on a deliberate, valid request.
             // Native launch priority is TSC, hard lock, TWS, then HOJ. The native
             // HOJ command clears TWS and handles HUD, RADAR and signal loss itself.
-            if (AnApg83RadarPatch.IsAgMode(radarUI))
+            if (RadarPatch.IsAgMode(radarUI))
             {
                 if (!radarUI.canToggleAG) { HojNotice("GND"); return; }
                 radarUI.ToggleAGMode();
-                if (AnApg83RadarPatch.IsAgMode(radarUI)) { HojNotice("GND"); return; }
+                if (RadarPatch.IsAgMode(radarUI)) { HojNotice("GND"); return; }
             }
             if (radarUI.boresightMode) radarUI.SetBoresightMode(false);
             if (radarUI.lockingRadar.IsLocked()) radarUI.Unlock();

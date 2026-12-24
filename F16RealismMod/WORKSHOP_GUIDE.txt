@@ -30,7 +30,7 @@ The F-16's center vertical pedestal display ([b]Tall_MFD[/b]) works like the rea
 [*][b]Make TSD SOI[/b] (press [b]SOI[/b] on T5 or use your SOI switch), then slew the white diamond cursor with the thumbstick and [b]click thumbstick[/b] to select any contact.
 [*][b]Multi-Sensor Fusion:[/b] Correlates APG-83 A/A tracks, GND SAR/GMTI contacts, Viper Shield Digital RWR emitters, Sniper XR TGP locks, Legion Pod IRST21 passive tracks, GPS waypoints, and Link-16 datalink contacts onto one picture.
 [*][b]Strict Source Priority:[/b] [b]AESA > TGP > IRST > L16 > DRWR > RWR[/b]. If both your AESA radar and Legion Pod IRST21 track the same bandit, it displays as [b]AESA[/b] (higher-fidelity 3D range/Doppler) and automatically hands off to [b]IRST[/b] if radar drops or you go EMCON.
-[*][b]HUD & JHMCS:[/b] Select a track on the TSD to display its diamond. Look below the weapon count for EW transmission status and the next line for target source and range (e.g. [b]AESA 21NM[/b]). Off the HUD glass, JHMCS shows a compact tag (e.g. [b]I 4.2[/b]) beneath the diamond.
+[*][b]HUD & JHMCS:[/b] Below the weapon count, read EW status first, then the best source and range for your TSD or radar designation. [b]AESA[/b] is air radar, [b]SAR[/b] surface radar, [b]ESM[/b] Viper Shield, [b]TGP[/b] Sniper XR, [b]IRST[/b] Legion Pod, [b]VIS[/b] visual and [b]L16[/b] Link 16. Off the glass, JHMCS adds a compact tag below the symbol: [b]IRST 4.2NM[/b] becomes [b]I 4.2[/b]. Bearing-only reports use degrees. A received jammer shows [b]HOJ 174°[/b] or [b]H 174°[/b], with no range. The bearing clears on signal loss.
 [*][b]Launched weapons (Radar Guidance Realism):[/b] Look below the angle-of-attack readout. On the JATM and Malice, [b]P1[/b] covers launch and coast until the motor fires again. [b]P2*[/b] means the second pulse is burning. [b]P2[/b] remains after burnout.
 [/list]
 
@@ -47,6 +47,7 @@ The F-16's center vertical pedestal display ([b]Tall_MFD[/b]) works like the rea
 [*]With radar power on, amber lines marked J show received jamming. Each line is a direction only. Its length does not indicate range, identity or allegiance.
 [*]Click a line with the TSD cursor, or press R1 HOJ for a single signal. With multiple signals, put the cursor on the desired line and press R1. A normal click favors a track at the same spot.
 [*]A valid tag switches the radar to AIR, releases conflicting locks and clears the previous TSD designation. You do not need the RADAR page open. The cyan H line follows the aircraft's HOJ receiver. ACQ means acquiring, HOJ* means signal received.
+[*]Tagging a jammer on RADAR also clears a previous TSD aircraft designation. Selecting a new track hands control back. Signal loss does not restore the old target.
 [*]PICK means choose a line. FOV means the signal is outside the antenna's field. PWR means check radar power. LOST means the signal dropped. R5 CLR or selecting another track releases the TSD tag. A bearing is not an IFF check.
 [/list]
 

@@ -652,7 +652,9 @@ namespace F22RealismMod
             }
         }
 
-        private void OnRadarLpiButtonPressed()
+        internal string LpiLabel => raptorLpi == null ? "---" : lastLpiState ? "LPI+" : "LPI-";
+
+        internal void OnRadarLpiButtonPressed()
         {
             if (raptorLpi == null || toggleLpiMethod == null)
                 return;

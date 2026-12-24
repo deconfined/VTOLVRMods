@@ -12,6 +12,7 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
 }
 
 [void][Reflection.Assembly]::LoadFrom((Join-Path $Managed 'UnityEngine.CoreModule.dll'))
+[void][Reflection.Assembly]::LoadFrom((Join-Path $Managed 'UnityEngine.TextRenderingModule.dll'))
 [void][Reflection.Assembly]::LoadFrom((Join-Path $Managed 'Assembly-CSharp.dll'))
 $mod = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $ModPath).Path)
 $type = $mod.GetType('F22RealismMod.ControlHandoff', $true)
@@ -404,6 +405,9 @@ Assert-Bool ([bool]$aaValid.Invoke($null, @($false, $roleAir, $true, $false))) $
 Assert-Bool ([bool]$aaValid.Invoke($null, @($false, $roleMissile, $true, $false))) $true 'AIR Missile target valid for AIM-120/260'
 Assert-Bool ([bool]$aaValid.Invoke($null, @($false, $roleNone, $false, $true))) $true 'AIR DRFM decoy target engages realistically'
 Write-Output 'F22 AIR STT lock, boresight recovery & A/A radar lock gating passed.'
+& "$PSScriptRoot/../../Shared/TacticalDisplay/tests/HojIntent.ps1" -Assembly $mod
+& "$PSScriptRoot/../../Shared/TacticalDisplay/tests/TargetHud.ps1" -Assembly $mod
+& "$PSScriptRoot/TacticalDisplay.ps1" -Assembly $mod
 
 # External single and dual rails start as AIM-120C racks with no datalink. The
 # internal missile variant supplies the permission, never the donor rail.

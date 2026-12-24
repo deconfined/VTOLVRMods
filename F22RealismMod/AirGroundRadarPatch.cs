@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
+using TacticalDisplay;
 using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.UI;
@@ -208,8 +209,8 @@ namespace F22RealismMod
         private static readonly AccessTools.FieldRef<HPEquipRadarML, HPEquipRadarML.TargetModes> CurrentTargetModeRef =
             AccessTools.FieldRefAccess<HPEquipRadarML, HPEquipRadarML.TargetModes>("<currentTargetMode>k__BackingField");
 
-        private static readonly HashSet<MFDRadarUI> RegisteredRadarUIs =
-            new HashSet<MFDRadarUI>();
+        private static readonly Dictionary<MFDRadarUI, RadarHojIntent> RegisteredRadarUIs =
+            new Dictionary<MFDRadarUI, RadarHojIntent>();
 
         private static readonly Dictionary<LockingRadar, MFDRadarUI> RegisteredLockingRadars =
             new Dictionary<LockingRadar, MFDRadarUI>();
@@ -235,7 +236,8 @@ namespace F22RealismMod
         internal static void RegisterRadarUI(MFDRadarUI ui)
         {
             if (ui == null) return;
-            RegisteredRadarUIs.Add(ui);
+            if (!RegisteredRadarUIs.ContainsKey(ui))
+                RegisteredRadarUIs.Add(ui, new RadarHojIntent(ui));
             if (ui.lockingRadar != null)
                 RegisteredLockingRadars[ui.lockingRadar] = ui;
         }
@@ -243,6 +245,7 @@ namespace F22RealismMod
         internal static void UnregisterRadarUI(MFDRadarUI ui)
         {
             if (ReferenceEquals(ui, null)) return;
+            if (RegisteredRadarUIs.TryGetValue(ui, out var intent)) intent.Detach();
             RegisteredRadarUIs.Remove(ui);
             if (RegisteredLockingRadars.Count > 0)
             {
@@ -262,7 +265,12 @@ namespace F22RealismMod
 
         internal static bool IsRegisteredRadarUI(MFDRadarUI ui)
         {
-            return ui != null && RegisteredRadarUIs.Contains(ui);
+            return GetHojIntent(ui) != null;
+        }
+
+        internal static RadarHojIntent GetHojIntent(MFDRadarUI ui)
+        {
+            return ui != null && RegisteredRadarUIs.TryGetValue(ui, out var intent) ? intent : null;
         }
 
         internal static bool IsRegisteredLockingRadar(LockingRadar lr)
@@ -299,11 +307,13 @@ namespace F22RealismMod
                 IsAgMode(ui), GetCombatRole(du.actor), du.actor != null, du.falseId > 0);
         }
 
-        internal static void SanitizeAirToAirRadarTarget(HPEquipRadarML equip)
+        internal static void SanitizeAirToAirRadarTarget(HPEquipRadarML equip, bool firing = false)
         {
             if (equip == null) return;
             WeaponManager wm = equip.weaponManager;
-            if (wm == null || !IsRegisteredLockingRadar(wm.lockingRadar)) return;
+            if (wm == null || wm.lockingRadar == null ||
+                !RegisteredLockingRadars.TryGetValue(wm.lockingRadar, out var ui)) return;
+            if (firing && GetHojIntent(ui)?.RefreshForLaunch(equip) == true) return;
 
             HPEquipRadarML.TargetModes mode = equip.currentTargetMode;
             bool invalidRadarLock =
@@ -556,6 +566,7 @@ namespace F22RealismMod
                     UnityEngine.Object.Destroy(c);
                 }
             }
+            foreach (var intent in RegisteredRadarUIs.Values) intent.Detach();
             RegisteredRadarUIs.Clear();
             RegisteredLockingRadars.Clear();
             boresightBypass.Reset();
@@ -576,7 +587,7 @@ namespace F22RealismMod
     {
         private static void Prefix(HPEquipRadarML __instance)
         {
-            AirGroundRadarPatch.SanitizeAirToAirRadarTarget(__instance);
+            AirGroundRadarPatch.SanitizeAirToAirRadarTarget(__instance, firing: true);
         }
     }
 
@@ -634,6 +645,7 @@ namespace F22RealismMod
     {
         private static void Prefix(MFDRadarUI __instance)
         {
+            AirGroundRadarPatch.GetHojIntent(__instance)?.Stop();
             if (AirGroundRadarPatch.IsRegisteredRadarUI(__instance) && AirGroundRadarPatch.IsAgMode(__instance))
             {
                 // Vanilla MFDRadarUI does not persist agMode; exit GND cleanly before restoring AIR contacts.

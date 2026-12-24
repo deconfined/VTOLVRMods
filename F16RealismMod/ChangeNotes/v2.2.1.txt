@@ -1,0 +1,4 @@
+- Selecting a jammer on RADAR now clears the previous TSD and radar designations when home-on-jam acquisition starts. Firing immediately after selection no longer sends the missile toward the old datalink target.
+- The HUD source line below EW now follows TSD selections, hard locks and designated radar tracks. It switches between AESA, SAR, ESM, Link 16, visual, Sniper XR and Legion Pod as the best available source changes.
+- JHMCS shows a short source tag beneath the target symbol only off the HUD glass. A matching radar lock uses the existing symbol instead of a second diamond.
+- Bearing-only contacts show degrees instead of range. A received jammer reads HOJ 174° on the HUD and H 174° on the helmet, for example. The bearing clears on signal loss without restoring the old target.

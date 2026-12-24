@@ -37,6 +37,9 @@ Assert-Plan push $main @('Build.ps1') $all $false
 Assert-Plan push $main @($all | ForEach-Object { "$_/Main.cs" }) $all $false
 
 $desktop = 'WorkshopRelease/Publisher/MainWindow.xaml'
+$displays = @($all.Where({ $_ -in 'F16RealismMod', 'F22RealismMod' }))
+Assert-Plan push $main @('Shared/TacticalDisplay/TacticalScope.cs') $displays $false
+Assert-Plan pull_request $pr @('Shared/TacticalDisplay/TsdHoj.cs','F22RealismMod/Main.cs',$desktop) $displays $true
 Assert-Plan push $main @($desktop, 'README.md') @() $true
 Assert-Plan pull_request $pr @('WorkshopRelease/tests/PublisherChecks/Program.cs') @() $true
 Assert-Plan push $main @('WorkshopRelease/GitHubRelease.ps1', 'WorkshopRelease/stage_workshop_release.ps1') @() $true

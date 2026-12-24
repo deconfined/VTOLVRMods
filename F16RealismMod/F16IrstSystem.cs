@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using HarmonyLib;
+using TacticalDisplay;
 using UnityEngine;
 
 namespace F16RealismMod
@@ -153,29 +154,6 @@ namespace F16RealismMod
             return passiveTrackExpiry.TryGetValue(actorId, out exp) && Time.time <= exp;
         }
 
-        /// <summary>
-        /// True when own-ship APG-83 radar is currently holding an STT lock or an active, non-expired
-        /// search/TWS detection on <paramref name="tgt"/>. Active AESA outranks passive angle-only IRST21.
-        /// </summary>
-        internal static bool HasActiveOwnRadarTrack(MFDRadarUI ui, Actor tgt)
-        {
-            if (ui == null || tgt == null) return false;
-            if (ui.lockingRadar != null && ui.lockingRadar.IsLocked() &&
-                ui.lockingRadar.currentLock != null && ui.lockingRadar.currentLock.actor == tgt)
-                return true;
-
-            Radar rdr = ui.playerRadar;
-            if (rdr == null || !rdr.radarEnabled || rdr.detectedUnits == null)
-                return false;
-
-            Radar.DetectedUnit du;
-            if (!rdr.detectedUnits.TryGetValue(tgt, out du))
-                return false;
-
-            float persist = rdr.detectionPersistanceTime > 0.5f ? rdr.detectionPersistanceTime : 6.0f;
-            return (Time.time - du.timeDetected) <= persist + 0.5f;
-        }
-
         public void InitializeForVehicle(GameObject f16Root)
         {
             if (initStarted || shutdown) return;
@@ -286,7 +264,7 @@ namespace F16RealismMod
                 // TacticalSituationController.bestSource with Optical(3) while own-ship APG-83 AESA(2)
                 // is actively painting the target (AESA range+Doppler outranks angle-only IRST21).
                 passiveTrackExpiry[tgt.actorID] = Time.time + 3.0f;
-                if (HasActiveOwnRadarTrack(radarUI, tgt))
+                if (ScopeLogic.HasActiveOwnRadarTrack(radarUI, tgt))
                     continue;
 
                 // Register passive infrared track into TacticalSituationController (falseId=0 for real tracks!)

@@ -343,8 +343,15 @@ foreach ($name in 'AIM-7', 'AIM-54 (EF-24G)', 'R-77', 'AIM-120B', 'AIM-1200', 'A
 }
 & "$PSScriptRoot/HojSearch.ps1" -Assembly $asm
 
-Write-Host '=== Suite 10: F-16 missile status and native HUD messages ==='
-$rows = $asm.GetType('RadarGuidanceRealism.ViperHudRows', $true)
+Write-Host '=== Suite 10: F-16 and F-22A missile status and native HUD messages ==='
+$rows = $asm.GetType('RadarGuidanceRealism.CountdownHudRows', $true)
+$usesCountdown = $rows.GetMethod('UsesCountdown', $allFlags)
+foreach ($name in 'F-22A', 'F-22A(Clone)', 'f-22a (Gorgon)', 'F-16', 'F-16C (Gorgon)', 'Viper') {
+    Assert-True ($usesCountdown.Invoke($null, @($name))) "Use the native missile column for $name"
+}
+foreach ($name in 'AIM-260A (F-22A (Gorgon))', 'AIM-120D (F-16)', 'F-22AB', 'F/A-26B (Gorgon)', 'F-45A', '') {
+    Assert-True (!$usesCountdown.Invoke($null, @($name))) "Do not select the countdown layout for $name"
+}
 $appendOther = $rows.GetMethod('AppendUntracked', $allFlags)
 $appendFlight = $rows.GetMethod('AppendFlight', $allFlags)
 $native = [Collections.Generic.Dictionary[string,string]]::new()
@@ -376,7 +383,7 @@ foreach ($case in @(
     $appendFlight.Invoke($null, @($display, $line, [float]185.3))
     $ok = $display.ToString() -cmatch '^<size=(\d+)>([^<\r\n]+)</size>$'
     Assert-True ($ok -and $Matches[2] -ceq $case[5]) "Unexpected combined native countdown: $display"
-    Assert-True ([int]$Matches[1] * $Matches[2].Length * 0.602 -lt 185.3) "Status wraps in the Viper HUD message box: $display"
+    Assert-True ([int]$Matches[1] * $Matches[2].Length * 0.602 -lt 185.3) "Status wraps in the F-16/F-22A HUD message box: $display"
 }
 
 Write-Host "ALL $script:passed ASSERTIONS PASSED across 10 suites ($patchCount Mono-safe HarmonyPatch classes verified)."

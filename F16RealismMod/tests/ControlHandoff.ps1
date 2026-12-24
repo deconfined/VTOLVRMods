@@ -276,6 +276,7 @@ Assert-Near $pcRight[6] 45.0 0.05 'Right-45 cursor -> +45 deg az'
 $pcBack = [object[]]@([UnityEngine.Vector2]::new(0, -10), [single]100, [single]40000, [single]120, [single]120, [single]0, [single]0)
 Assert-True (-not [bool]$projCursor.Invoke($null, $pcBack)) 'Behind-ownship cursor rejected'
 Write-Output 'F16 AN/APG-83 SABR & boresight logic passed.'
+& "$PSScriptRoot/../../Shared/TacticalDisplay/tests/HojIntent.ps1" -Assembly $mod
 
 # =========================================================================
 # 4. AN/ALQ-254(V)1 Viper Shield EW threat ranking & band classification
@@ -339,9 +340,9 @@ Assert-True ($fmtHudEw.Invoke($null, @('POD', '', 1)) -eq 'EW POD') 'A GPS point
 # f16.cal: the centre display puts the side keys closest to the page centre.
 # Its inner label anchors are +/-48.19; Vera Mono advances 0.602 em and the
 # game adds four raster pixels to the key background on a label refresh.
-$bezel = $mod.GetType('F16RealismMod.F16MfdBezel', $true)
+$bezel = $mod.GetType('TacticalDisplay.MfdBezel', $true)
 $osbSize = [Math]::Round(30 * $bezel.GetField('CompactOsbFontScale', $staticFlags).GetRawConstantValue())
-$table = $mod.GetType('F16RealismMod.ViperMfdTable', $true)
+$table = $mod.GetType('TacticalDisplay.MfdTable', $true)
 $contentWidth = $table.GetField('Width', $staticFlags).GetRawConstantValue()
 $dataSize = $table.GetField('DataSize', $staticFlags).GetRawConstantValue()
 $headingSize = $table.GetField('HeaderSize', $staticFlags).GetRawConstantValue()
@@ -400,7 +401,7 @@ Assert-True ($threatPitch -gt $rowHeight -and $rowHeight -ge $dataSize * 1.17) '
 Assert-True ($threatY - ($threatLimit - 1) * $threatPitch - $rowHeight / 2 -gt -42) 'Fourth threat reaches the lower bezel'
 Assert-True ($threatY + $podOffset + $rowHeight / 2 -lt 0) 'No-pod threat rows overlap internal transmitters'
 
-$column = $mod.GetType('F16RealismMod.ViperHudColumn', $true)
+$column = $mod.GetType('TacticalDisplay.HudColumn', $true)
 $ewY = $column.GetField('EwY', $staticFlags).GetRawConstantValue()
 $targetY = $column.GetField('TargetY', $staticFlags).GetRawConstantValue()
 $height = $column.GetField('RowHeight', $staticFlags).GetRawConstantValue()
@@ -566,7 +567,7 @@ Write-Output 'F16 Viper Shield and ALQ-184 coverage, handoffs, pilot overrides a
 # =========================================================================
 # 5. Block 70 Fused HSD/TSD projection & filtering
 # =========================================================================
-$hsd = $mod.GetType('F16RealismMod.ViperHsdLogic', $true)
+$hsd = $mod.GetType('TacticalDisplay.ScopeLogic', $true)
 $proj8 = $hsd.GetMethod('ProjectWorldToHsd', $staticFlags, $null, @(
     [UnityEngine.Vector3], [UnityEngine.Vector3], [UnityEngine.Vector3],
     [single], [single], [single], [single], [UnityEngine.Vector2].MakeByRefType()
@@ -576,7 +577,7 @@ $proj9 = $hsd.GetMethod('ProjectWorldToHsd', $staticFlags, $null, @(
     [single], [single], [single], [single], [single], [UnityEngine.Vector2].MakeByRefType()
 ), $null)
 $filt = $hsd.GetMethod('PassesFilter', $staticFlags)
-$filtType = $mod.GetType('F16RealismMod.HsdFilterMode', $true)
+$filtType = $mod.GetType('TacticalDisplay.HsdFilterMode', $true)
 
 # Target 20 km ahead on 40 km range scale (halfW=40, halfH=54, ownY=-25) -> (0, -25 + 20) = (0, -5)
 $pArgs = [object[]]@(
@@ -610,7 +611,7 @@ Assert-True ([bool]$filt.Invoke($null, @($gndOnly, $false, $true))) 'GroundAndSa
 
 # A full SAR sweep can precede the first aircraft in the fused track list.
 # Exercise the same pool across B3 changes; hidden slots must not catch the cursor.
-$poolType = $mod.GetType('F16RealismMod.ViperHsdTsdController+TrackIconPool', $true)
+$poolType = $mod.GetType('TacticalDisplay.TacticalScope+TrackIconPool', $true)
 $pool = [Activator]::CreateInstance($poolType)
 $beginFrame = $poolType.GetMethod('BeginFrame', $instFlags)
 $assignTrack = $poolType.GetMethod('Assign', $instFlags)
@@ -638,7 +639,7 @@ Write-Output 'F16 TSD mixed tracks and ALL / AIR / GND / ALL transitions passed.
 
 # A received bearing has no endpoint range. It must be selectable on the ray,
 # independent of scope scale, while R1 can resolve a line underneath a track.
-$jamType = $mod.GetType('F16RealismMod.ViperJamPlot',$true)
+$jamType = $mod.GetType('TacticalDisplay.JamPlot',$true)
 $lob = [Activator]::CreateInstance($jamType)
 $addLob = $jamType.GetMethod('Add',$instFlags)
 $clearLob = $jamType.GetMethod('Clear',$instFlags)
@@ -690,8 +691,8 @@ Assert-True ($canHear.Invoke($null,@($drfmTx,$midBand,$midBand,[single]-.4,[sing
 Write-Output 'F16 TSD jammer bearings, signal loss, input selection and antenna cueing passed.'
 
 # Fixed strips must clear the scope mask, HOME/SOI and the highest bottom key.
-$tsdRows = $mod.GetType('F16RealismMod.ViperTsdReadout', $true)
-$labels = $mod.GetType('F16RealismMod.ViperTsdLabels', $true)
+$tsdRows = $mod.GetType('TacticalDisplay.TsdReadout', $true)
+$labels = $mod.GetType('TacticalDisplay.TsdLabels', $true)
 $headerY = $tsdRows.GetField('StatusY',$staticFlags).GetRawConstantValue()
 $detailY = $tsdRows.GetField('DetailY',$staticFlags).GetRawConstantValue()
 $stripHalf = $tsdRows.GetField('StripHeight',$staticFlags).GetRawConstantValue() / 2
@@ -825,27 +826,8 @@ $c2 = [object[]]@(
 Assert-True ([bool]$colCue.Invoke($null, $c2)) 'Off-HUD masked cue valid'
 Assert-True ([bool]$c2[10]) 'Off-HUD masked cue clamped to HUD edge'
 
-# 3. Block 70 right-aligned source/range row + off-boresight micro-tag
-$fmtRight = $hsd.GetMethod('FormatHudRightBlockText', $staticFlags)
-$fmtMicro = $hsd.GetMethod('FormatOffBoresightMicroTag', $staticFlags)
-$isOffBore = $hsd.GetMethod('IsTargetOffHudBoresight', $staticFlags)
-$dmNm = [MeasurementManager+DistanceModes]::NautMiles
-$dmKm = [MeasurementManager+DistanceModes]::Meters
-
-Assert-True (([string]$fmtRight.Invoke($null, @('AESA', [single]38873, $dmNm))) -eq 'AESA 21NM') 'HUD right block rounds >=10 NM to integer (no 20.99nm bloat)'
-Assert-True (([string]$fmtRight.Invoke($null, @('IRST', [single]7778, $dmNm))) -eq 'IRST 4.2NM') 'HUD right block keeps 1 decimal under 10 NM'
-Assert-True (([string]$fmtRight.Invoke($null, @('L16', [single]15000, $dmKm))) -eq 'L16 15KM') 'HUD right block respects metric distance mode'
-
-Assert-True (([string]$fmtMicro.Invoke($null, @('AESA', [single]38873, $dmNm))) -eq 'A 21') 'Off-boresight micro-tag uses Option-2 compact format (A 21)'
-Assert-True (([string]$fmtMicro.Invoke($null, @('IRST', [single]7778, $dmNm))) -eq 'I 4.2') 'Off-boresight micro-tag uses 1 decimal under 10 NM (I 4.2)'
-Assert-True (([string]$fmtMicro.Invoke($null, @('L16', [single]59264, $dmNm))) -eq 'L 32') 'Off-boresight micro-tag formats Link-16 as L 32'
-Assert-True (([string]$fmtMicro.Invoke($null, @('DRWR', [single]33336, $dmNm))) -eq 'R 18') 'Off-boresight micro-tag formats DRWR as R 18'
-Assert-True (([string]$fmtMicro.Invoke($null, @('TGP', [single]12964, $dmNm))) -eq 'T 7.0') 'Off-boresight micro-tag formats TGP as T 7.0'
-
-Assert-True (-not [bool]$isOffBore.Invoke($null, @([UnityEngine.Vector3]::forward, [UnityEngine.Vector3]::forward, $false, [single]11.5))) 'On-boresight target inside HUD glass hides diamond micro-tag'
-Assert-True ([bool]$isOffBore.Invoke($null, @([UnityEngine.Vector3]::new(0.5, 0, 0.866).normalized, [UnityEngine.Vector3]::forward, $false, [single]11.5))) '30 deg off-boresight target in JHMCS shows compact micro-tag'
-Assert-True (-not [bool]$isOffBore.Invoke($null, @([UnityEngine.Vector3]::new(0.5, 0, 0.866).normalized, [UnityEngine.Vector3]::forward, $true, [single]11.5))) 'HMCS OFF (masked) keeps HUD diamond clean even when clamped'
 Assert-Near ([UnityEngine.Vector3]::Angle([UnityEngine.Vector3]::forward, $c2[9])) 10.0 0.1 'Clamped angle equals maxMaskedAngle'
+& "$PSScriptRoot/../../Shared/TacticalDisplay/tests/TargetHud.ps1" -Assembly $mod
 
 # 3. Target 45 deg right while HMCS ON (unmasked) -> full 360 off-boresight, NOT clamped!
 $c3 = [object[]]@(
@@ -1081,12 +1063,12 @@ foreach ($t in $allModTypes) {
     }
     if ($hasHarmonyMethod) {
         $patchCount++
-        if ($t.Name -eq 'MFDAntiRadarAttackDisplay_DeselectTarget_ViperHsd_Patch') { $checkedAradDeselect = $true }
+        if ($t.Name -eq 'MFDAntiRadarAttackDisplay_DeselectTarget_Tsd_Patch') { $checkedAradDeselect = $true }
         if ($t.Name -eq 'PlayerVehicleSetup_SetupForFlight_ViperShield_Patch') { $checkedViperShield = $true }
     }
 }
 Assert-True ($patchCount -ge 38) "Expected >=38 HarmonyPatch classes audited (got $patchCount)"
-Assert-True $checkedAradDeselect 'Did not inspect MFDAntiRadarAttackDisplay_DeselectTarget_ViperHsd_Patch'
+Assert-True $checkedAradDeselect 'Did not inspect MFDAntiRadarAttackDisplay_DeselectTarget_Tsd_Patch'
 Assert-True $checkedViperShield 'Did not inspect PlayerVehicleSetup_SetupForFlight_ViperShield_Patch'
 Write-Output "F16 LegionPod x1 & Harmony Mono-safety audit passed ($patchCount patch classes: 0 Transpilers, 0 out/__state/__args)."
 Write-Output 'ALL F-16C/D Block 70/72 regression checks PASSED.'

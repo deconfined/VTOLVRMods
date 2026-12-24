@@ -5,11 +5,11 @@ using System.Reflection;
 using UnityEngine;
 using UnityEngine.UI;
 
-namespace F16RealismMod
+namespace TacticalDisplay
 {
     // Bezel labels belong to the physical display, not the page. Each registered page
     // borrows its host's labels until Release, including when EW opens the POD subpage.
-    internal sealed class F16MfdBezel
+    internal sealed class MfdBezel
     {
         private const float CompactOsbFontScale = 0.67f;
         private const float CompactOsbBgHeightScale = 0.72f;
@@ -43,7 +43,11 @@ namespace F16RealismMod
         private MFD host;
         private readonly List<SavedOsbVisual> saved = new List<SavedOsbVisual>(20);
 
-        internal void Apply(MFD hostMfd)
+        // Three Raptor screens place B1/B5 nearly 40 units off center, level
+        // with L5/R5. Leave a full side-label gutter even on those displays.
+        internal static float CornerX(float x) => Mathf.Clamp(x, -33.5f, 33.5f);
+
+        internal void Apply(MFD hostMfd, Transform page)
         {
             if (hostMfd == null || FiMfdButtonComps == null || FiCompText == null) return;
             if (host == hostMfd && saved.Count > 0) return;
@@ -87,6 +91,8 @@ namespace F16RealismMod
 
                 bool flattenBottom = hasBottomRef && entry.Key is MFD.MFDButtons &&
                     ((MFD.MFDButtons)entry.Key == MFD.MFDButtons.B2 || (MFD.MFDButtons)entry.Key == MFD.MFDButtons.B4);
+                bool corner = entry.Key is MFD.MFDButtons slot &&
+                    (slot == MFD.MFDButtons.B1 || slot == MFD.MFDButtons.B5);
                 GameObject stemObj = null;
                 bool origStemActive = false;
                 if (flattenBottom)
@@ -118,7 +124,7 @@ namespace F16RealismMod
                     BgImage = bg,
                     OrigFontSize = origFont,
                     OrigBgHeight = origBgH,
-                    Repositioned = flattenBottom,
+                    Repositioned = flattenBottom || corner,
                     OrigAlignment = origAlign,
                     OrigLabelLocalPos = origLblPos,
                     OrigBgLocalPos = origBgPos,
@@ -149,6 +155,16 @@ namespace F16RealismMod
                         bg.transform.localPosition = new Vector3(origBgPos.x, targetY, origBgPos.z);
                     if (stemObj != null)
                         stemObj.SetActive(false);
+                }
+                else if (corner)
+                {
+                    Vector3 p = page.InverseTransformPoint(lbl.transform.position);
+                    float x = CornerX(p.x);
+                    if (x == p.x) continue;
+                    p.x = x;
+                    Vector3 position = page.TransformPoint(p);
+                    lbl.transform.position = position;
+                    if (bg != null) bg.transform.position = position;
                 }
             }
         }
