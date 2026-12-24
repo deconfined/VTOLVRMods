@@ -37,7 +37,7 @@ namespace AIM424Malice
             missile.maxAoA = 32f;
             missile.angularDrag = 14f;
 
-            // 340 mm AESA seeker upgrade over stock 1970s AIM-54 donor (12 km lock, 7 deg search, no HOJ).
+            // Upgrade the AIM-54 donor's seeker while keeping its native HOJ antenna.
             missile.pitbullRange = 22000f;
             missile.pitbullFov = 55f;
             missile.aamSearchFov = 15f;

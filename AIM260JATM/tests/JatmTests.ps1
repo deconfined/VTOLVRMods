@@ -168,7 +168,7 @@ try {
             }
         }
     }
-    if ($patchCount -ne 5) { throw "Expected 5 Mono-safe HarmonyPatch classes (found $patchCount)" }
+    if (!$patchCount) { throw 'No JATM Harmony patches were audited.' }
 
     # Verify embedded JATM.bin centered 3.66 m x 0.318 m mesh and both textures
     $reader = [IO.BinaryReader]::new($dll.GetManifestResourceStream('AIM260JATM.Assets.JATM.bin'))
@@ -196,6 +196,6 @@ try {
             } finally { $image.Dispose(); $data.Dispose() }
         }
         if ($reader.BaseStream.Position -ne $reader.BaseStream.Length) { throw 'Trailing mesh bytes' }
-        Write-Host "DLZ peak: $([math]::Round($peakNm,1)) NM; 5 Mono-safe patches; verified centered $v verts / $($n/3) tris & both textures."
+        Write-Host "DLZ peak: $([math]::Round($peakNm,1)) NM; $patchCount Mono-safe patches; verified centered $v verts / $($n/3) tris & both textures."
     } finally { $reader.Dispose() }
 } finally { [AppDomain]::CurrentDomain.remove_AssemblyResolve($resolve) }

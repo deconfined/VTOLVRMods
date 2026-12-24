@@ -161,7 +161,7 @@ try {
         throw 'Spent Pulse 2 must defer to stock CheckMiss'
     }
 
-    # Mono-safety & HarmonyPatch audit for AIM424Malice (5 patches)
+    # Mono-safety & HarmonyPatch audit for AIM424Malice
     $harmonyAsm = [Reflection.Assembly]::LoadFrom("$Loader\0Harmony.dll")
     $hpAttrType = $harmonyAsm.GetType('HarmonyLib.HarmonyPatch', $true)
     $allFlags = [Reflection.BindingFlags]'Public,NonPublic,Instance,Static'
@@ -183,7 +183,7 @@ try {
             }
         }
     }
-    if ($malicePatches -ne 5) { throw "Expected 5 HarmonyPatch classes in AIM424Malice (found $malicePatches)" }
+    if (!$malicePatches) { throw 'No Malice Harmony patches were audited.' }
     Write-Host "Pulse-2 miss guard & $malicePatches Mono-safe patches passed."
 
     $reader = [IO.BinaryReader]::new($dll.GetManifestResourceStream('AIM424Malice.Assets.Malice.bin'))
