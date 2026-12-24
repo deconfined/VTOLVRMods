@@ -1,0 +1,5 @@
+v1.3.1 — F-16 missile status and home-on-jam reporting
+
+- On the F-16, AIM-120D, AIM-260A and AIM-424 in-flight status now replaces the matching missile countdown below the angle-of-attack readout instead of overlapping weapon, EW and target data in the upper-left HUD.
+- Home-on-jam signal strength remains visible in the missile list.
+- Friendly radar locks acquired during a home-on-jam handoff are now marked (HOJ) in the game log. This identifies a lock, not a confirmed hit, and does not prevent friendly fire.

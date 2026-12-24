@@ -104,6 +104,7 @@ namespace RadarGuidanceRealism
 
             // A successful stock HOJ lock can leave passive steering and proximity checks
             // latched, and the lost-signal path can immediately restart the receiver.
+            RadarGuidanceState.ReportFriendlyLock(m, m.radarLock.actor, "HOJ");
             search.Reset();
             m.hojDog = false;
             ___initiatedHojTravelDir = ___lostHOJ = false;

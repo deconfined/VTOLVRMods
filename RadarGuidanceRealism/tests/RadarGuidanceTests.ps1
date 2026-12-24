@@ -326,4 +326,37 @@ foreach ($name in 'AIM-7', 'AIM-54 (EF-24G)', 'R-77', 'AIM-120B', 'AIM-1200', 'A
 }
 & "$PSScriptRoot/HojSearch.ps1" -Assembly $asm
 
-Write-Host "ALL $script:passed ASSERTIONS PASSED across 9 suites ($patchCount Mono-safe HarmonyPatch classes verified)."
+Write-Host '=== Suite 10: F-16 missile status and native HUD messages ==='
+$rows = $asm.GetType('RadarGuidanceRealism.ViperHudRows', $true)
+$appendOther = $rows.GetMethod('AppendUntracked', $allFlags)
+$appendFlight = $rows.GetMethod('AppendFlight', $allFlags)
+$native = [Collections.Generic.Dictionary[string,string]]::new()
+$owned = [Collections.Generic.HashSet[string]]::new()
+$display = [Text.StringBuilder]::new()
+$native['-19'] = '260A T-25'
+$native['-190'] = '260A T-41'
+$native['engine'] = 'ENGINE LOCKED'
+$native['-20'] = '424 HOJ: 16k'
+[void]$owned.Add('-19')
+[void]$owned.Add('-20')
+$appendOther.Invoke($null, @($display, $native, $owned))
+Assert-True ($display.ToString().Contains('ENGINE LOCKED') -and $display.ToString().Contains('260A T-41')) 'Keep every unrelated warning and same-type missile countdown'
+Assert-True (!$display.ToString().Contains('T-25') -and !$display.ToString().Contains('HOJ:')) 'Suppress only countdowns matched to active flight IDs'
+Assert-True ($native['-19'] -ceq '260A T-25' -and $native.Count -eq 4) 'Stock messages must remain available for restoration'
+foreach ($case in @(
+    @('260 DL 25s P2', '260A T-25', '260 DL 25s P2'),
+    @('424 HOJ -- P2', '424 HOJ: 16k', '424 HOJ: 16k P2'),
+    @('260 HOJ* --', '260A HOJ: 55', '260A HOJ: 55*'),
+    @('424 ACT* 8s', '424 HOJ: 16k', '424 ACT* 8s'),
+    @('260 INS --', '260A LOST', '260A LOST'),
+    @('120D RTG 101s', $null, '120D RTG 101s'),
+    @('424 RTG 112s P2', '424 T-112', '424 RTG 112s P2')
+)) {
+    [void]$display.Clear()
+    $appendFlight.Invoke($null, @($display, $case[0], $case[1], [float]185.3))
+    $ok = $display.ToString() -cmatch '^<size=(\d+)>([^<\r\n]+)</size>$'
+    Assert-True ($ok -and $Matches[2] -ceq $case[2]) "Unexpected combined native countdown: $display"
+    Assert-True ([int]$Matches[1] * $Matches[2].Length * 0.602 -lt 185.3) "Status wraps in the Viper HUD message box: $display"
+}
+
+Write-Host "ALL $script:passed ASSERTIONS PASSED across 10 suites ($patchCount Mono-safe HarmonyPatch classes verified)."

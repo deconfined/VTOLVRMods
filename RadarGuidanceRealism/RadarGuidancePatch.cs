@@ -91,6 +91,13 @@ namespace RadarGuidanceRealism
                    missile.lockingRadar != null;
         }
 
+        internal static void ReportFriendlyLock(Missile missile, Actor target, string mode)
+        {
+            if (target && missile.actor && target.team == missile.actor.team)
+                Main.LogWarn("BLUE-ON-BLUE active seeker lock: " + missile.gameObject.name +
+                             " locked friendly " + target.DebugName() + " (" + mode + ")");
+        }
+
         public static bool IsAesaOrActiveSeekerLock(LockingRadar lr)
         {
             if (lr == null || !IsAirToAirLockingRadar(lr))
@@ -756,12 +763,7 @@ namespace RadarGuidanceRealism
             {
                 RadarLockData currentLock = locking.currentLock;
                 Debug.Log(__instance.gameObject.name + " acquired radar target: " + bestActor.DebugName());
-                if (__instance.actor != null && bestActor.team == __instance.actor.team)
-                {
-                    Debug.LogWarning("[RadarGuidanceRealism] BLUE-ON-BLUE active seeker lock: " +
-                        __instance.gameObject.name + " locked friendly " + bestActor.DebugName() +
-                        (maddog ? " (maddog)" : " (in 4D gate)"));
-                }
+                RadarGuidanceState.ReportFriendlyLock(__instance, bestActor, maddog ? "maddog" : "in 4D gate");
 
                 __instance.fireMaddog = false;
                 RadarGuidanceState.MissileRadarLockRef(__instance) = currentLock;
