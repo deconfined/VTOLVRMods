@@ -44,6 +44,7 @@ try
     ManagedComparisonChecks.Run(sandbox.FullName);
     SourceEvidenceChecks.Run(sandbox.FullName);
     Console.WriteLine("Passed: managed IL, field data, resources, build stamps, Git history and working tree changes");
+    SymbolSyncChecks.Run(sandbox.FullName);
 
     const string name = "PublisherChecks";
     var root = Directory.CreateDirectory(Path.Combine(sandbox.FullName, "WorkshopRelease")).FullName;
@@ -445,16 +446,16 @@ try
     // A higher version alone is not evidence that an installed development DLL is safe to replace.
     var sameVersion = review.Changes.Single(c => c.Name == name);
     var reviewedSource = new SourceEvidence(true, false, "Clean", "");
-    var comparable = sameVersion with { Git = reviewedSource, Code = sameVersion.Code with { Equivalent = true, InstalledDirty = false } };
+    var comparable = sameVersion with { Git = reviewedSource, Code = sameVersion.Code! with { Equivalent = true, InstalledDirty = false } };
     var upgrade = review.Changes.Single(c => c.Name == "Upgrade") with { Git = reviewedSource,
-        Code = comparable.Code with { Equivalent = false } };
+        Code = comparable.Code! with { Equivalent = false } };
     Expect(comparable.Preselected && !upgrade.Preselected && (upgrade with { InstalledRelease = true }).Preselected,
         "A verified upgrade must be distinguished from an unverified older development DLL");
     Expect(!(comparable with { Git = reviewedSource with { Unreleased = true } }).Preselected &&
            !(comparable with { Git = reviewedSource with { Known = false } }).Preselected &&
-           !(comparable with { Code = comparable.Code with { Equivalent = false } }).Preselected &&
-           !(comparable with { Code = comparable.Code with { Equivalent = null } }).Preselected &&
-           !(comparable with { Code = comparable.Code with { InstalledDirty = true } }).Preselected &&
+           !(comparable with { Code = comparable.Code! with { Equivalent = false } }).Preselected &&
+           !(comparable with { Code = comparable.Code! with { Equivalent = null } }).Preselected &&
+           !(comparable with { Code = comparable.Code! with { InstalledDirty = true } }).Preselected &&
            !(comparable with { Restoring = true }).Preselected &&
            !(comparable with { Installed = new Version(99, 0, 0, 0) }).Preselected,
         "Changed, unknown, unreleased, restore or downgrade candidates must require review");

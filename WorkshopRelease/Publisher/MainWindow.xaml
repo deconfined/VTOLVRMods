@@ -103,9 +103,9 @@
                         <Button x:Name="VerifyButton" Content="Verify uploads" Click="VerifyClick" Margin="0,3,9,3"/>
                         <Button x:Name="StageButton" Content="Stage from GitHub…" Click="StageClick" Margin="0,3,9,3"/>
                         <Button x:Name="SyncLocalButton" Content="Sync local installation…" Click="SyncLocalClick" Margin="0,3,9,3"
-                                ToolTip="Review installed DLLs that differ from staged GitHub releases. No Steam uploads."/>
+                                ToolTip="Compare installed DLLs and debug symbols (PDBs) with staged GitHub releases. No Steam uploads."/>
                         <Button x:Name="RestoreButton" Content="Restore backup…" Click="RestoreClick" Margin="0,3,9,3"
-                                ToolTip="Only backup DLLs matching a published GitHub release can be restored. No Steam uploads."/>
+                                ToolTip="Review backed-up DLLs and PDBs against their GitHub releases. No Steam uploads."/>
                         <Button Content="Refresh" Click="RefreshClick" Margin="0,3"/>
                     </WrapPanel>
                 </DockPanel>

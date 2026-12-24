@@ -15,10 +15,14 @@ internal sealed record Package(string Name, string Title, string Description, Ve
     string? DescriptionPath = null, ListingSource? Source = null, ListingFields Changes = ListingFields.None,
     State? ContentState = null, string? InstalledHash = null)
 {
+    public string? PdbHash { get; init; }
+    public string? InstalledPdbHash { get; init; }
+    public string? LocalPdbError { get; init; }
     public bool CanUpdate => State is State.Changed or State.Current or State.Unverified;
     public bool IsOlder => Installed != null && Version != null && Version < Installed;
     public bool LocalMismatch => Version != null && Installed != null &&
-        (Version != Installed || (InstalledHash != null && InstalledHash != Sha256));
+        (Version != Installed || (InstalledHash != null && InstalledHash != Sha256) ||
+         (PdbHash != null && PdbHash != InstalledPdbHash));
     public bool ListingChangeOnly => Changes != ListingFields.None && ContentState != State.Changed;
 
     internal bool SameRevision(Package other) => Fingerprint == other.Fingerprint && Source == other.Source &&

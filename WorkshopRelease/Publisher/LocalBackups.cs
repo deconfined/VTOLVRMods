@@ -10,12 +10,15 @@ namespace WorkshopPublisher;
 // A snapshot belongs to one Mods directory, not to a Steam login or a particular checkout.
 internal sealed class LocalBackups(string directory, string mods)
 {
-    internal sealed record Entry(string Name, Version Version, string Sha256);
+    // No Pdb property means a DLL-only snapshot (including older backups).
+    // A recorded null hash means the PDB did not exist before this operation.
+    internal sealed record Symbols(string? Sha256);
+    internal sealed record Entry(string Name, Version Version, string Sha256, Symbols? Pdb = null);
     internal sealed record Manifest(string Mods, DateTimeOffset CreatedUtc, string Reason, Entry[] Files);
     internal sealed record Snapshot(string Id, Manifest Data)
     {
         public string Label => $"{Data.CreatedUtc.LocalDateTime:yyyy-MM-dd HH:mm:ss}   ·   {Data.Reason}   ·   " +
-            $"{Data.Files.Length} {(Data.Files.Length == 1 ? "DLL" : "DLLs")}";
+            $"{Data.Files.Length} {(Data.Files.Length == 1 ? "mod" : "mods")}   ·   PDBs: {Data.Files.Count(f => f.Pdb?.Sha256 != null)}";
     }
 
     private const string ManifestFile = "manifest.json";
@@ -29,12 +32,12 @@ internal sealed class LocalBackups(string directory, string mods)
         ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(mods))
         : throw new InvalidDataException("The Mods folder must be an absolute path.");
 
-    internal static Entry Inspect(string file, string name)
+    internal static Entry Inspect(string file, string name, string? pdb = null)
     {
         var assembly = AssemblyName.GetAssemblyName(file);
         if (assembly.Name != name || assembly.Version == null)
             throw new InvalidDataException($"Unexpected assembly identity for {name}.dll.");
-        return new Entry(name, assembly.Version, Inventory.Hash(file));
+        return new Entry(name, assembly.Version, Inventory.Hash(file), pdb == null ? null : new Symbols(Inventory.OptionalHash(pdb)));
     }
 
     private static string Identity(DateTimeOffset time, byte[] manifest) =>
@@ -56,17 +59,31 @@ internal sealed class LocalBackups(string directory, string mods)
         Directory.CreateDirectory(pending);
         try
         {
+            string Save(string source)
+            {
+                string copy = Path.Combine(pending, Path.GetFileName(source));
+                using var input = File.OpenRead(source);
+                using var output = new FileStream(copy, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                input.CopyTo(output);
+                output.Flush(true);
+                return copy;
+            }
+
             foreach (var expected in originals)
             {
-                var source = LocalSync.Dll(Mods, expected.Name);
-                string copy = Path.Combine(pending, expected.Name + ".dll");
-                using (var input = File.OpenRead(source))
-                using (var output = new FileStream(copy, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                var dll = Save(LocalSync.Dll(Mods, expected.Name));
+                string? pdb = null;
+                if (expected.Pdb != null)
                 {
-                    input.CopyTo(output);
-                    output.Flush(true);
+                    var source = LocalSync.Pdb(Mods, expected.Name);
+                    if (File.Exists(source) != (expected.Pdb.Sha256 != null))
+                        throw new InvalidOperationException($"{expected.Name}: installed PDB changed since review. Review again.");
+                    pdb = expected.Pdb.Sha256 == null ? source : Save(source);
                 }
-                if (Inspect(copy, expected.Name) != expected)
+                var saved = Inspect(dll, expected.Name, pdb);
+                if (saved.Pdb != expected.Pdb)
+                    throw new InvalidOperationException($"{expected.Name}: installed PDB changed since review. Review again.");
+                if (saved != expected)
                     throw new InvalidOperationException($"{expected.Name}: installed DLL changed since review. Review again.");
             }
             var data = new Manifest(Mods, DateTimeOffset.UtcNow, reason, originals);
@@ -101,11 +118,12 @@ internal sealed class LocalBackups(string directory, string mods)
         var data = JsonSerializer.Deserialize<Manifest>(bytes, Json);
         if (data == null || Identity(data.CreatedUtc, bytes) != id || data.Files.Length == 0)
             throw new InvalidDataException("The backup manifest is incomplete or has changed.");
+        static bool ValidHash(string hash) => hash.Length == 64 && hash.All(char.IsAsciiHexDigit);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in data.Files)
-            if (entry == null || !names.Add(Inventory.RequireName(entry.Name)) ||
-                entry.Sha256.Length != 64 || !entry.Sha256.All(char.IsAsciiHexDigit))
-                throw new InvalidDataException("Invalid or duplicate DLL in the backup manifest.");
+            if (entry == null || !names.Add(Inventory.RequireName(entry.Name)) || !ValidHash(entry.Sha256) ||
+                (entry.Pdb?.Sha256 is string pdb && !ValidHash(pdb)))
+                throw new InvalidDataException("Invalid or duplicate file in the backup manifest.");
         return new Snapshot(id, data);
     }
 

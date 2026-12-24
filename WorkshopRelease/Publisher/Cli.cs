@@ -11,7 +11,7 @@ internal static class Cli
         WorkshopPublisher.exe                         Open the desktop publisher
         WorkshopPublisher.exe gui [--offline]         Inspect staged files without Steam
         WorkshopPublisher.exe status [--offline] [--json]
-        WorkshopPublisher.exe compare                 Compare installed DLLs, staged releases and Git without syncing
+        WorkshopPublisher.exe compare                 Compare installed DLLs and PDBs with staged GitHub releases
         WorkshopPublisher.exe init                    Create missing workshop.json files in source projects
         WorkshopPublisher.exe stage [MOD ...]         Stage verified GitHub releases (default: ReleaseMods.json)
         WorkshopPublisher.exe notes MOD               Print staged version notes from ChangeNotes or its GitHub tag
@@ -92,11 +92,15 @@ internal static class Cli
         if (command == "compare")
         {
             var review = await publisher.ReviewLocalSyncAsync();
-            Console.WriteLine($"Local installation: {review.Mods}\nIdentical: {review.Matching} · Different: {review.Changes.Count}");
+            Console.WriteLine($"Local installation: {review.Mods}\n{review.Summary}");
             foreach (var change in review.Changes)
-                Console.WriteLine($"\n{change.Summary}\n{(change.Preselected ? "Eligible" : "Approval required")}\n{change.Details}");
+            {
+                Console.WriteLine($"\n{change.Summary}\n{(change.Preselected ? "Eligible" : "Approval required")}");
+                if (change.PdbOnly) Console.WriteLine(change.Explanation);
+                Console.WriteLine(change.Details);
+            }
             foreach (var reason in review.Skipped) Console.WriteLine("Skipped: " + reason);
-            Console.WriteLine("Comparison only. No DLLs replaced.");
+            Console.WriteLine("Comparison only. No files changed.");
             return 0;
         }
         if (command == "verify") return PrintResults(await publisher.VerifyAsync(names));

@@ -36,6 +36,13 @@ internal sealed class GitHubReleases
         hashes.TryGetValue((Tag(name, version), name + ".dll"), out var expected) &&
         expected != null && expected.Equals(sha256, StringComparison.OrdinalIgnoreCase);
 
+    // A legacy release without symbols can still supply a DLL. Missing or
+    // unverifiable symbols on a release that advertises them are not optional.
+    internal bool MatchesPdb(string name, Version version, string? sha256) =>
+        hashes.TryGetValue((Tag(name, version), name + ".pdb"), out var expected)
+            ? expected != null && expected.Equals(sha256, StringComparison.OrdinalIgnoreCase)
+            : sha256 == null;
+
     internal void VerifyUploads(IEnumerable<Request> requests)
     {
         foreach (var request in requests)

@@ -62,6 +62,23 @@ internal static class Inventory
                         warning = $"Installed {VersionLabel(version)} is {(version > package.Version ? "newer" : "older")} than staged {VersionLabel(package.Version)}.";
                     else if (hash != null && hash != package.Sha256)
                         warning = "Local and staged DLLs have the same version but different SHA-256 hashes.";
+                    if (package.PdbHash != null)
+                    {
+                        try
+                        {
+                            var symbols = OptionalHash(LocalSync.Pdb(mods, name));
+                            package = package with { InstalledPdbHash = symbols };
+                            if (symbols != package.PdbHash)
+                                warning ??= symbols == null ? "Local PDB is missing." : "Local PDB differs from the staged PDB.";
+                        }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+                        {
+                            // A local debug file must not block an unrelated Workshop upload.
+                            string error = "Cannot check the installed PDB: " + e.Message;
+                            package = package with { LocalPdbError = error };
+                            warning = (warning + " " + error).Trim();
+                        }
+                    }
                     package = package with { Installed = version, InstalledHash = hash, Warning = warning };
                 }
                 if (listings != null) package = Match(package, listings);
@@ -83,6 +100,12 @@ internal static class Inventory
     {
         using var stream = File.OpenRead(file);
         return Convert.ToHexString(SHA256.HashData(stream));
+    }
+
+    internal static string? OptionalHash(string file)
+    {
+        if (Directory.Exists(file)) throw new InvalidDataException($"Expected a file, not a directory: {file}");
+        return File.Exists(file) ? Hash(file) : null;
     }
 
     private static Item ReadManifest(string path, string name)
@@ -119,10 +142,10 @@ internal static class Inventory
         using var stream = File.OpenRead(dll);
         string md5 = Convert.ToHexStringLower(MD5.HashData(stream));
         string metadata = JsonSerializer.Serialize(meta with { DllHash = md5 });
-        string pdb = Path.Combine(folder, pdbName);
-        string fingerprint = Fingerprint(sha, Hash(path), File.Exists(pdb) ? Hash(pdb) : null);
+        string? pdbHash = OptionalHash(Path.Combine(folder, pdbName));
+        string fingerprint = Fingerprint(sha, Hash(path), pdbHash);
         return new Package(name, item.Title, item.Description ?? "", assembly.Version, null, State.Offline,
-            null, null, null, null, item.Tags ?? [], sha, md5, metadata, fingerprint);
+            null, null, null, null, item.Tags ?? [], sha, md5, metadata, fingerprint) { PdbHash = pdbHash };
     }
 
     private static Package Match(Package p, IReadOnlyList<Listing> listings)

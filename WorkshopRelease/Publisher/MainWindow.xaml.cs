@@ -242,7 +242,7 @@ public partial class MainWindow : Window
     }
 
     private async void SyncLocalClick(object sender, RoutedEventArgs e) =>
-        await RunAsync("Comparing installed DLLs, GitHub releases and source history…", async () =>
+        await RunAsync("Comparing installed DLLs and PDBs with GitHub releases…", async () =>
             ReviewLocalChanges(await Task.Run(publisher.ReviewLocalSyncAsync)));
 
     private async void RestoreClick(object sender, RoutedEventArgs e)
@@ -273,11 +273,11 @@ public partial class MainWindow : Window
                 StageOptions.Children.Add(option);
             }
             Log($"{history.Count} local backups found.");
-            OpenSheet("Restore backup", $"Choose a snapshot to review. Only DLLs verified against GitHub can be restored. Times are local.\n{backups.Root}",
+            OpenSheet("Restore backup", $"Choose a snapshot. Only GitHub-verified DLLs and PDBs can be restored. Times are local.\n{backups.Root}",
                 null, "Review backup", _ =>
                 {
                     var snapshot = (LocalBackups.Snapshot)StageOptions.Children.OfType<RadioButton>().Single(b => b.IsChecked == true).Tag;
-                    return RunAsync("Verifying backup DLLs against GitHub…", async () =>
+                    return RunAsync("Verifying backup DLLs and PDBs against GitHub…", async () =>
                         ReviewLocalChanges(await Task.Run(() => publisher.ReviewRestoreAsync(snapshot.Id))));
                 });
         });
@@ -285,10 +285,10 @@ public partial class MainWindow : Window
 
     private void ReviewLocalChanges(LocalSync review)
     {
-        string title = review.Restoring ? "Restore local DLLs" : "Sync local installation";
-        Log($"Local DLLs: {review.Changes.Count} different, {review.Matching} matching, {review.Skipped.Count} skipped.");
-        string intro = $"{review.Mods}\nAlready matching: {review.Matching}. Review unchecked entries before selecting them. " +
-            "Publisher backs up selected DLLs first. Only GitHub release DLLs can be restored. Settings and Steam listings are untouched. Keep VTOL VR closed.";
+        string title = review.Restoring ? "Restore local files" : "Sync local installation";
+        Log(review.Summary);
+        string intro = $"{review.Mods}\n{review.Summary}\nPublisher backs up selected mods first. " +
+            "PDB-only changes leave the DLL untouched. Settings and Steam listings are not changed. Keep VTOL VR closed.";
         if (review.Changes.Count == 0)
         {
             OpenSheet(title, intro, "No verified replacements available.\n\n" + string.Join("\n", review.Skipped));
@@ -310,12 +310,13 @@ public partial class MainWindow : Window
             StageOptions.Children.Add(option);
             StageOptions.Children.Add(new TextBlock
             {
-                Text = $"{change.Code.Summary}\n{change.Git.Summary}",
+                Text = change.Explanation,
                 Margin = new Thickness(25, 0, 8, 3), Style = (Style)FindResource("Hint")
             });
             StageOptions.Children.Add(new Expander
             {
-                Header = "Comparison, source history and hashes", Margin = new Thickness(24, 0, 8, 6),
+                Header = change.PdbOnly ? "DLL and PDB hashes" : "Comparison, source history and hashes",
+                Margin = new Thickness(24, 0, 8, 6),
                 Content = new TextBox { Text = change.Details, IsReadOnly = true, MaxHeight = 240, Margin = new Thickness(0, 5, 0, 0) }
             });
         }
@@ -326,13 +327,13 @@ public partial class MainWindow : Window
         {
             var names = StageOptions.Children.OfType<CheckBox>().Where(box => box.IsChecked == true)
                 .Select(box => ((LocalSync.Change)box.Tag).Name).ToArray();
-            return RunAsync("Backing up and verifying local DLLs…", async () =>
+            return RunAsync("Backing up and verifying local DLLs and PDBs…", async () =>
             {
                 var saved = await Task.Run(() => review.Apply(names, approved));
-                string summary = $"{(review.Restoring ? "Restored" : "Synced")} and verified {names.Length} local {(names.Length == 1 ? "DLL" : "DLLs")}.";
-                string details = $"Previous DLLs saved in:\n{publisher.Backups.Folder(saved.Id)}\n\n" +
+                string summary = $"{(review.Restoring ? "Restored" : "Synced")} and verified {names.Length} local {(names.Length == 1 ? "mod" : "mods")}.";
+                string details = $"Previous files saved in:\n{publisher.Backups.Folder(saved.Id)}\n\n" +
                     string.Join("\n", review.Changes.Where(c => names.Contains(c.Name))
-                        .Select(c => $"{c.Name}   {Inventory.VersionLabel(c.Target)}   SHA-256: {c.After[..12]}"));
+                        .Select(c => $"{c.Name}   {Inventory.VersionLabel(c.Target)}   ·   {c.Files}\n{c.ResultHashes}"));
                 try { await RefreshAsync(); }
                 catch (Exception ex) { details += $"\n\nCatalog refresh failed: {ex.Message}"; }
                 Log(summary);
@@ -522,7 +523,7 @@ public partial class MainWindow : Window
                     (true, true) => "I approve downgrades and replacing builds with unreleased changes.",
                     (true, false) => "I approve downgrading the selected newer local builds.",
                     (false, true) => "I approve replacing local DLLs with unreleased changes.",
-                    _ => "I reviewed the differences and approve replacing these DLLs."
+                    _ => "I reviewed and approve the selected file changes."
                 };
             }
             AllowOlder.Visibility = review ? Visibility.Visible : Visibility.Collapsed;
