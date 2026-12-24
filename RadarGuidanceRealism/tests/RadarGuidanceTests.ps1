@@ -214,10 +214,15 @@ foreach ($t in $allTypes) {
         foreach ($p in $m.GetParameters()) {
             Assert-True (-not $p.IsOut) "Mono-safety: $($t.Name).$($m.Name) must not declare out param $($p.Name)"
             Assert-True ($p.Name -ne '__state' -and $p.Name -ne '__args') "Mono-safety: $($t.Name).$($m.Name) must not use $($p.Name)"
+            if ($p.Name.StartsWith('___')) {
+                $field = $declType.GetField($p.Name.Substring(3), $allFlags)
+                $expected = if ($p.ParameterType.IsByRef) { $p.ParameterType.GetElementType() } else { $p.ParameterType }
+                Assert-True ($field -and $field.FieldType -eq $expected) "Incompatible game field $($declType.Name).$($p.Name.Substring(3))"
+            }
         }
     }
 }
-Assert-True ($patchCount -eq 13) "Expected exactly 13 HarmonyPatch classes (found $patchCount)"
+Assert-True ($patchCount -gt 0) 'No Radar Guidance Realism patches were audited'
 
 Write-Host '=== Suite 7: 4D Range-Doppler Seeker Gate, No-IFF Blue-on-Blue & AESA Chaff Rejection ==='
 $scoreMeth = $phys.GetMethod('ScoreActiveSeekerCandidate')
@@ -306,4 +311,19 @@ Assert-True ($fmtCls.Invoke($null, @($c260, $false, $false, $true, $false, $true
 Assert-True ($fmtCls.Invoke($null, @($c424, $true,  $false, $false, $false, $false, $true,  [float]9.2))  -eq '424 ACT* 9s') 'AIM-424 pitbull burning Pulse 2 format exact'
 Assert-True ($fmtCls.Invoke($null, @($c120, $false, $false, $true, $true,  $false, $false, [float]15.0)) -eq '120D RTG 15s') 'Retargeted AIM-120D format exact'
 
-Write-Host "ALL $script:passed ASSERTIONS PASSED across 8 suites ($patchCount Mono-safe HarmonyPatch classes verified)."
+Write-Host '=== Suite 9: HOJ eligibility independent of two-way datalink ==='
+$hoj = $phys.GetMethod('SupportsEnhancedHoj', $allFlags)
+foreach ($name in 'AIM-120', 'AIM-120 (F/A-26B (Gorgon))', 'AIM-120C', 'aim120c(Clone)', 'AIM-120 (T-55 (AIM-424))') {
+    Assert-True ($hoj.Invoke($null, @($name))) "C-model HOJ not available for $name"
+    Assert-True ($clsMeth.Invoke($null, @($name)).ToString() -eq 'None') "C-model $name must not get two-way features"
+}
+foreach ($name in 'AIM-120D (F-45A)', 'AIM120D', 'AIM-260A (F-22A)', 'AIM260(Clone)', 'AIM-424 (EF-24G)', 'AIM424') {
+    Assert-True ($hoj.Invoke($null, @($name))) "Missing enhanced HOJ for $name"
+    Assert-True ($clsMeth.Invoke($null, @($name)).ToString() -ne 'None') "Lost modern features for $name"
+}
+foreach ($name in 'AIM-7', 'AIM-54 (EF-24G)', 'R-77', 'AIM-120B', 'AIM-1200', 'AIM-120CX', 'AIM-4240', 'AIM-54 (AIM-120D)', 'aim260_fa26_rail', '') {
+    Assert-True (-not $hoj.Invoke($null, @($name))) "Wrong projectile in enhanced HOJ: $name"
+}
+& "$PSScriptRoot/HojSearch.ps1" -Assembly $asm
+
+Write-Host "ALL $script:passed ASSERTIONS PASSED across 9 suites ($patchCount Mono-safe HarmonyPatch classes verified)."

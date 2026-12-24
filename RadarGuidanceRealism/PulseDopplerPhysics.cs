@@ -438,6 +438,22 @@ namespace RadarGuidanceRealism
             return 1.0f + (minScale - 1.0f) * t;
         }
 
+        // Match the projectile, not the aircraft or pilot name appended by the game.
+        private static bool IsAim(string name, string model)
+        {
+            if (string.IsNullOrEmpty(name) || !name.StartsWith("AIM", StringComparison.OrdinalIgnoreCase))
+                return false;
+            int start = name.Length > 3 && name[3] == '-' ? 4 : 3;
+            int end = start + model.Length;
+            return end <= name.Length && (end == name.Length || name[end] == ' ' || name[end] == '(') &&
+                   string.Compare(name, start, model, 0, model.Length, StringComparison.OrdinalIgnoreCase) == 0;
+        }
+
+        // The stock C-model racks load Weapons/Missiles/AIM-120. A passive bearing
+        // and a local radar lock do not require a two-way aircraft datalink.
+        internal static bool SupportsEnhancedHoj(string name) =>
+            IsAim(name, "120") || IsAim(name, "120C") || ClassifyModernBvrAam(name) != ModernAamClass.None;
+
         /// <summary>
         /// Classifies whether a missile actor/prefab name is a modern two-way datalink BVR AAM
         /// (AIM-120D, AIM-260A, AIM-424). Legacy one-way missiles (AIM-120 / AIM-120C, AIM-54,
@@ -445,16 +461,9 @@ namespace RadarGuidanceRealism
         /// </summary>
         public static ModernAamClass ClassifyModernBvrAam(string missileName)
         {
-            if (string.IsNullOrEmpty(missileName))
-                return ModernAamClass.None;
-
-            string u = missileName.ToUpperInvariant();
-            if (u.IndexOf("AIM-424", StringComparison.Ordinal) >= 0 || u.IndexOf("AIM424", StringComparison.Ordinal) >= 0)
-                return ModernAamClass.Aim424;
-            if (u.IndexOf("AIM-260", StringComparison.Ordinal) >= 0 || u.IndexOf("AIM260", StringComparison.Ordinal) >= 0)
-                return ModernAamClass.Aim260;
-            if (u.IndexOf("AIM-120D", StringComparison.Ordinal) >= 0 || u.IndexOf("AIM120D", StringComparison.Ordinal) >= 0)
-                return ModernAamClass.Aim120D;
+            if (IsAim(missileName, "424")) return ModernAamClass.Aim424;
+            if (IsAim(missileName, "260A") || IsAim(missileName, "260")) return ModernAamClass.Aim260;
+            if (IsAim(missileName, "120D")) return ModernAamClass.Aim120D;
 
             return ModernAamClass.None;
         }

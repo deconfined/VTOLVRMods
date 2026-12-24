@@ -24,7 +24,7 @@ namespace RadarGuidanceRealism
             Instance = this;
             RadarGuidanceState.Cleanup();
             ModernBvrDatalink.Cleanup();
-            Log("Awake - Pulse-Doppler MLC/MDV clutter, 4D no-IFF active seekers, monopulse chaff rejection, and modern two-way BVR datalink/loft active.");
+            Log("Awake - Pulse-Doppler clutter, no-IFF active seekers, chaff rejection, HOJ handoff (120C/D, 260A, 424) and modern BVR datalink/loft active.");
         }
 
         public override void UnLoad()

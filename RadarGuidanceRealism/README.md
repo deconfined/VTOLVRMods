@@ -7,6 +7,12 @@ In stock VTOL VR, parked aircraft sitting on airfields or carrier decks can stil
 
 ## Changes since v1.0.0
 
+### Home-on-jam (HOJ)
+
+The AIM-120C, AIM-120D, AIM-260A JATM and AIM-424 Malice can search for a radar contact along a jammer bearing while still receiving the signal. After three seconds of flight, the missile can try to acquire a radar lock without waiting for the jammer to stop. A bearing alone does not identify the aircraft or guarantee a lock. If the signal drops, the game's normal reacquisition behavior takes over.
+
+The AIM-120C keeps its one-way datalink. The AIM-54 and AIM-7 retain their stock HOJ behavior. JATM and Malice work without Radar Guidance Realism, using the game's native HOJ behavior.
+
 ### Active radar seekers and chaff (v1.1.0)
 
 - **Friendly fire is possible.** Active seekers no longer discard contacts by team. A guided missile compares position and motion with its predicted track. A missile searching without an assigned target (maddog) favors the strongest eligible radar return. Neither guarantees that the selected aircraft is hostile.

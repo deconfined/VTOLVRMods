@@ -48,6 +48,7 @@ namespace RadarGuidanceRealism
         {
             s_actorCache.Clear();
             s_coastTimers.Clear();
+            HojSearch.Cleanup();
         }
 
         public static bool IsAirToAirRadar(Radar radar)

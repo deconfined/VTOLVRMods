@@ -1,0 +1,7 @@
+v1.3.0 — Home-on-jam radar handoff
+
+- The AIM-120C, AIM-120D, AIM-260A JATM and AIM-424 Malice can now search for a radar contact along the jammer bearing after three seconds of flight, without waiting for the jammer to stop transmitting.
+- A jammer bearing alone does not guarantee a radar lock or identify a contact as hostile. Friendly fire is still possible.
+- Brief signal interruptions no longer add up to a continuous loss. If the signal drops out, the missile uses the game's normal reacquisition behavior.
+- A confirmed radar lock ends passive steering and the passive proximity check.
+- The AIM-120C keeps its one-way datalink. Shared HUD status, in-flight retargeting and adaptive lofting remain exclusive to the AIM-120D, AIM-260A and AIM-424. AIM-54 and AIM-7 home-on-jam behavior is unchanged.
