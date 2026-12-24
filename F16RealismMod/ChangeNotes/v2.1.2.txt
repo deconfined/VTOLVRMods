@@ -1,0 +1,5 @@
+v2.1.2 — ALQ-184 cockpit power control
+
+- The left-console JAMMER switch is now the only power control for the ALQ-184. The EW POD page no longer has a PWR button or an OFF mode.
+- Use L1 to switch between MAN and AUTO. Switching the pod off preserves your selection and leaves internal Viper Shield available.
+- STOP now holds the pod silent even if pressed during warm-up. Use L3 XMIT to rearm after startup. Neither STOP button cuts pod power.

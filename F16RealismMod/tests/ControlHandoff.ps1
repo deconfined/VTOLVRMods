@@ -290,6 +290,8 @@ $direct = $podType.GetProperty('Direct', $instFlags)
 $podLabel = $podType.GetProperty('Label', $instFlags)
 $cyclePod = $podType.GetMethod('Cycle', $instFlags)
 $podPower = $podType.GetMethod('PowerChanged', $instFlags)
+$revoke = $podType.GetMethod('ShouldRevokeConsent', $instFlags)
+$pendingStop = $podType.GetProperty('StopPending', $instFlags)
 $panel = $podType.GetMethod('SelectProgram', $instFlags)
 $takePod = $podType.GetMethod('TakeManualControl', $instFlags)
 $coordinate = $podType.GetMethod('CanCoordinate', $instFlags)
@@ -297,15 +299,16 @@ $program = $podType.GetMethod('ProgramLabel', $staticFlags)
 $drfm = [Enum]::Parse($ewModeType, 'AutoDrfm')
 $manualEw = [Enum]::Parse($ewModeType, 'Manual')
 Assert-True ($native.GetValue($podControl) -and !$coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'Fitting the pod must not transfer control to Viper Shield'
-Assert-True (!$keys.Invoke($podControl,@($false,$true)) -and !$keys.Invoke($podControl,@($true,$false)) -and
-    $keys.Invoke($podControl,@($true,$true))) 'Direct controls are available only after pod startup'
+[void]$podPower.Invoke($podControl,@($true))
+Assert-True (!$keys.Invoke($podControl,@($true))) 'Direct controls must wait for pod startup'
+Assert-True (!$revoke.Invoke($podControl,@($true,$false)) -and $keys.Invoke($podControl,@($true))) 'Normal startup grants consent and exposes manual controls'
 Assert-True ($program.Invoke($null,@(2)) -eq '1 SAM' -and $program.Invoke($null,@(1)) -eq '2 AIR' -and $program.Invoke($null,@(0)) -eq '3 RGPO') 'Cockpit lever and MFD program labels disagree'
 Assert-True ($takePod.Invoke($podControl,$null) -and !$native.GetValue($podControl)) 'An explicit manual assignment must suppress the native program'
 [void]$podPower.Invoke($podControl,@($false))
 Assert-True ($native.GetValue($podControl) -and !$direct.GetValue($podControl)) 'Power cycling must not restart a directed transmission'
 [void]$cyclePod.Invoke($podControl,$null)
 Assert-True (!$native.GetValue($podControl) -and !$takePod.Invoke($podControl,$null)) 'AUTO must exclude native and direct controllers'
-Assert-True (!$keys.Invoke($podControl,@($true,$true))) 'AUTO must not expose manual transmitter controls'
+Assert-True (!$keys.Invoke($podControl,@($true))) 'AUTO must not expose manual transmitter controls'
 foreach ($autoMode in $drfm, $modeSam, $modeAir) {
     Assert-True ($coordinate.Invoke($podControl,@($autoMode,$true,$true,$true))) "Pod AUTO is available with $autoMode"
     foreach ($inhibit in @(@($false,$true,$true), @($true,$false,$true), @($true,$true,$false))) {
@@ -315,19 +318,25 @@ foreach ($autoMode in $drfm, $modeSam, $modeAir) {
 foreach ($passiveMode in $manualEw, $modeStby) {
     Assert-True (!$coordinate.Invoke($podControl,@($passiveMode,$true,$true,$true))) "No pod automation in $passiveMode"
 }
+[void]$podPower.Invoke($podControl,@($false))
+Assert-True ($podLabel.GetValue($podControl) -eq 'AUTO' -and !$keys.Invoke($podControl,@($false))) 'Power off retains AUTO without exposing manual commands'
+[void]$podPower.Invoke($podControl,@($true))
+Assert-True (!$revoke.Invoke($podControl,@($false,$true)) -and $pendingStop.GetValue($podControl)) 'STOP during startup must wait for native consent'
+Assert-True (!$coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'AUTO cannot transmit while a startup stop is pending'
+[void]$cyclePod.Invoke($podControl,$null)
+Assert-True ($podLabel.GetValue($podControl) -eq 'MAN' -and $native.GetValue($podControl)) 'AUTO toggles straight back to MAN'
+Assert-True ($revoke.Invoke($podControl,@($true,$false)) -and !$pendingStop.GetValue($podControl)) 'A mode change must not cancel STOP before startup completes'
+Assert-True (!$revoke.Invoke($podControl,@($false,$true)) -and !$revoke.Invoke($podControl,@($true,$false))) 'STOP on an already inhibited warm pod must not consume the next pilot XMIT'
+Assert-True ($revoke.Invoke($podControl,@($true,$true)) -and $keys.Invoke($podControl,@($true))) 'STOP withdraws consent without requiring another warm-up'
+[void]$cyclePod.Invoke($podControl,$null)
+Assert-True ($podLabel.GetValue($podControl) -eq 'AUTO' -and $coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'MAN toggles back to AUTO without a third mode'
 [void]$panel.Invoke($podControl,$null)
 Assert-True ($native.GetValue($podControl) -and $podLabel.GetValue($podControl) -eq 'MAN') 'Physical program selection overrides AUTO'
-[void]$cyclePod.Invoke($podControl,$null)
-[void]$cyclePod.Invoke($podControl,$null)
 [void]$podPower.Invoke($podControl,@($false))
-Assert-True (!$keys.Invoke($podControl,@($true,$true))) 'OFF must not expose manual transmitter controls'
-Assert-True ($podLabel.GetValue($podControl) -eq 'OFF' -and !$takePod.Invoke($podControl,$null) -and
-    !$native.GetValue($podControl) -and !$coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'OFF inhibits all three paths'
-[void]$cyclePod.Invoke($podControl,$null)
-Assert-True ($native.GetValue($podControl)) 'OFF cycles back to the independent panel'
-[void]$cyclePod.Invoke($podControl,$null)
-[void]$panel.Invoke($podControl,$null)
-Assert-True (!$coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'Replaced equipment must not inherit automatic control'
+[void]$podPower.Invoke($podControl,@($true))
+[void]$revoke.Invoke($podControl,@($false,$true))
+[void]$podPower.Invoke($podControl,@($false))
+Assert-True (!$pendingStop.GetValue($podControl) -and !$coordinate.Invoke($podControl,@($drfm,$true,$true,$true))) 'Removed equipment must not leave pending consent actions or automatic control'
 
 # Plan the whole picture, not one transmitter at a time. Slots 0/1 are internal,
 # 2/3 external. Test inputs are in descending order from the threat scorer.

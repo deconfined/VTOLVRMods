@@ -89,13 +89,14 @@ Built directly into the Block 70/72 airframe — [b]no external jamming pod requ
 [b]Optional ALQ-184 (HP 6) — EW -> L5 POD[/b]
 The pod has its own power and transmit consent. Coordination with Viper Shield is a simulated feature of this mod.
 [list]
-[*][b]L1 — MAN / AUTO / OFF:[/b] MAN starts under the original cockpit controls. AUTO coordinates all four transmitters. OFF powers the pod down. L5 BACK returns to EW.
-[*][b]L2 — PWR:[/b] Operates the cockpit jammer switch. Allow about seven seconds for startup. The original pod arms at the end of warm-up. L3 XMIT toggles pod consent; XMIT* is armed, not necessarily transmitting.
+[*][b]Power — left console JAMMER switch only:[/b] Allow about seven seconds for startup. Switching off stops the pod without changing the selected mode or turning off internal Viper Shield.
+[*][b]L1 — MAN / AUTO:[/b] MAN uses the original cockpit programs or direct controls. AUTO coordinates all four transmitters. L5 BACK returns to EW.
+[*][b]L3 — XMIT:[/b] Toggle pod transmit consent after startup. XMIT* means armed, not necessarily transmitting. The pod normally arms after warm-up unless you pressed STOP.
 [*][b]For coordinated operation:[/b] Select AUTO, power the pod and check XMIT* on both pages. Use DRFM, A-SAM or A-AIR on EW. Viper Shield can hand mid/high-band contacts to the pod to free its own transmitters for low-band radars or contacts outside the pod's field of view.
 [*][b]Pilot priority:[/b] A running TSD JAM or EW JAM TSD assignment keeps its internal channel. AUTO uses the remaining channels and reassesses coverage if the pod loses power or consent, or a contact moves out of view.
 [*][b]L4 — PGM:[/b] Returns control to the original panel. Press again to cycle 1 SAM, 2 AIR and 3 RGPO. Moving the physical program switch also takes back control.
 [*][b]Direct control in MAN:[/b] R1 selects TX1 or TX2. B1 ARAD, B2 TSD, B3 TGP or B4 GPS assigns a target. Taking direct control stops the panel program on both channels. R2 changes waveform, R3 changes band, R4 starts or stops the selected channel, and R5 clears its target. Use NOISE for TGP and GPS.
-[*][b]B5 — STOP:[/b] Inhibit the pod only. Use L3 to rearm after startup. To silence both systems use R2 STOP on the main EW page.
+[*][b]B5 — STOP:[/b] Inhibit the pod only, including during warm-up. Use L3 to rearm after startup. R2 STOP on the main EW page silences both systems. Neither STOP button switches off pod power.
 [/list]
 
 [hr][/hr]

@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace F16RealismMod
 {
-    internal enum ViperPodMode { Manual, Auto, Off }
+    internal enum ViperPodMode { Manual, Auto }
 
     // MAN normally leaves the Viper's own three programs running. A direct pilot
     // assignment takes the pod out of that program until the pilot selects it again.
@@ -13,14 +13,15 @@ namespace F16RealismMod
     {
         internal ViperPodMode Mode { get; private set; }
         internal bool Direct { get; private set; }
+        internal bool Warm { get; private set; }
+        internal bool StopPending { get; private set; }
         internal bool NativeProgram => Mode == ViperPodMode.Manual && !Direct;
-        internal bool ManualControls(bool powered, bool warm) => Mode == ViperPodMode.Manual && powered && warm;
-        internal string Label => Mode == ViperPodMode.Auto ? "AUTO" : Mode == ViperPodMode.Off ? "OFF" : "MAN";
+        internal bool ManualControls(bool powered) => Mode == ViperPodMode.Manual && powered && Warm;
+        internal string Label => Mode == ViperPodMode.Auto ? "AUTO" : "MAN";
 
         internal void Cycle()
         {
-            Mode = Mode == ViperPodMode.Manual ? ViperPodMode.Auto :
-                Mode == ViperPodMode.Auto ? ViperPodMode.Off : ViperPodMode.Manual;
+            Mode = Mode == ViperPodMode.Manual ? ViperPodMode.Auto : ViperPodMode.Manual;
             Direct = false;
         }
 
@@ -32,8 +33,24 @@ namespace F16RealismMod
 
         internal void PowerChanged(bool powered)
         {
-            if (powered && Mode == ViperPodMode.Off) SelectProgram();
+            Warm = false;
+            StopPending = false;
             if (!powered) Direct = false;
+        }
+
+        // The aircraft grants consent when startup finishes. A STOP during
+        // warm-up must withdraw that grant once, without moving the power switch.
+        internal bool ShouldRevokeConsent(bool consent, bool stop)
+        {
+            if (!consent)
+            {
+                if (stop && !Warm) StopPending = true;
+                return false;
+            }
+            Warm = true;
+            bool revoke = stop || StopPending;
+            StopPending = false;
+            return revoke;
         }
 
         internal bool TakeManualControl()
@@ -45,7 +62,7 @@ namespace F16RealismMod
 
         internal bool CanCoordinate(ViperShieldMode shield, bool master, bool powered, bool consent)
         {
-            return Mode == ViperPodMode.Auto && master && powered && consent &&
+            return Mode == ViperPodMode.Auto && master && powered && consent && !StopPending &&
                 shield != ViperShieldMode.Standby && shield != ViperShieldMode.Manual;
         }
 
@@ -60,7 +77,7 @@ namespace F16RealismMod
         private static readonly Harmony Hooks = new Harmony("deconfined.f16realism.pod");
         private static readonly HashSet<Type> Hooked = new HashSet<Type>();
         internal readonly MonoBehaviour System;
-        internal readonly VRLever Power;
+        internal readonly UnityEngine.Events.UnityEvent<int> PowerChanged;
         internal readonly VRLever Program;
         internal readonly Func<bool> Powered;
         internal readonly Func<bool> Consent;
@@ -69,7 +86,7 @@ namespace F16RealismMod
         private ViperPodPanel(MonoBehaviour system, VRLever power, VRLever program)
         {
             System = system;
-            Power = power;
+            PowerChanged = power.OnSetState;
             Program = program;
             Powered = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), system, "get_jammingSystemEnabled");
             Consent = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), system, "get_consentGiven");

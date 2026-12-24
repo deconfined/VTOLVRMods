@@ -11,10 +11,9 @@ namespace F16RealismMod
         private readonly ViperPodControl podControl = new ViperPodControl();
         private ViperPodPanel podPanel;
         private RadarJammer pod;
-        private bool podWarm;
         private int podTx;
         private F16RegisteredMfdPage registeredPodPage;
-        private F16PageButton podButton, controlBtn, powerBtn, consentBtn, programBtn;
+        private F16PageButton podButton, controlBtn, consentBtn, programBtn;
         private F16PageButton[] manualButtons;
         private F16PageButton channelBtn, waveformBtn, bandBtn, startBtn, clearBtn;
         private Text podStatus, podTx0, podTx1, podHelp;
@@ -22,7 +21,7 @@ namespace F16RealismMod
         private float podMessageUntil;
 
         private bool PodPowered => pod != null && podPanel != null && podPanel.System != null && podPanel.Powered();
-        private bool PodOnline => PodPowered && podWarm && pod.jammerReady && pod.isActiveAndEnabled &&
+        private bool PodOnline => PodPowered && podControl.Warm && pod.jammerReady && pod.isActiveAndEnabled &&
             !pod.isRemote && (pod.battery == null || pod.battery.energized);
         private bool PodReady => PodOnline && podPanel.Consent();
         private bool PodCoordinated => pod != null &&
@@ -30,9 +29,8 @@ namespace F16RealismMod
 
         private string PodStatusLabel()
         {
-            if (podControl.Mode == ViperPodMode.Off) return "INHIBITED";
             if (!PodPowered) return "POWER OFF";
-            if (!podWarm) return "WARM UP";
+            if (!podControl.Warm) return podControl.StopPending ? "WARM / INH" : "WARM UP";
             if (!podPanel.Consent()) return "XMIT INH";
             if (!PodOnline) return "NOT READY";
             if (podControl.Mode == ViperPodMode.Auto && !PodCoordinated) return "EW INHIBIT";
@@ -40,7 +38,7 @@ namespace F16RealismMod
         }
 
         internal bool ControlsPod(MonoBehaviour system) => !shutdown && pod != null && podPanel != null &&
-            podPanel.System == system && !podControl.NativeProgram;
+            podPanel.System == system && (!podControl.NativeProgram || podControl.StopPending);
 
         private void BindPodPanel(Transform localTf)
         {
@@ -58,7 +56,7 @@ namespace F16RealismMod
                 Main.LogWarn("No compatible ALQ-184 panel. Leaving the aircraft's own controls in charge.");
                 return;
             }
-            podPanel.Power.OnSetState.AddListener(OnPodPower);
+            podPanel.PowerChanged.AddListener(OnPodPower);
             podPanel.Program.OnSetState.AddListener(OnPodProgram);
             SyncPodEquipment();
         }
@@ -71,15 +69,11 @@ namespace F16RealismMod
                 (eq.shortName == "ALQ-184" || F16VehicleUtil.StripClone(eq.name) == "f16_jammer") ? eq.jammer : null;
             if (!ReferenceEquals(next, pod))
             {
-                if (!ReferenceEquals(pod, null))
-                {
-                    StopPod(true);
-                    if (podPanel.Power.currentState != 0) podPanel.Power.RemoteSetState(0);
-                }
+                StopPod(true);
                 pod = next;
                 podControl.SelectProgram();
+                podControl.PowerChanged(false);
                 podTx = 0;
-                podWarm = false;
                 podMessage = null;
                 Array.Clear(txAssignedTime, ViperChannelPlan.PairSize, ViperChannelPlan.PairSize);
                 if (pod == null)
@@ -94,16 +88,14 @@ namespace F16RealismMod
                 }
                 RefreshEwPageDisplay();
             }
-            if (!PodPowered) podWarm = false;
-            else if (podPanel.Consent()) podWarm = true;
-            if (pod != null && !podControl.NativeProgram && (!PodReady || podControl.Mode == ViperPodMode.Off))
-                StopPod(false);
+            if (!PodPowered) podControl.PowerChanged(false);
+            else if (podControl.ShouldRevokeConsent(podPanel.Consent(), false)) podPanel.ToggleConsent();
+            if (pod != null && !podControl.NativeProgram && !PodReady) StopPod(false);
         }
 
         private void OnPodPower(int state)
         {
             if (pod == null) return;
-            podWarm = false;
             podControl.PowerChanged(state == 1);
             if (state == 0) StopPod(true);
             nextEvalTime = Time.time;
@@ -113,7 +105,7 @@ namespace F16RealismMod
 
         private void OnPodProgram(int state)
         {
-            if (pod == null || podControl.Mode == ViperPodMode.Off) return;
+            if (pod == null) return;
             if (!podControl.NativeProgram) StopPod(true);
             podControl.SelectProgram();
             nextEvalTime = Time.time;
@@ -137,22 +129,16 @@ namespace F16RealismMod
             if (pod == null) return;
             StopPod(true);
             podControl.Cycle();
-            if (podControl.Mode == ViperPodMode.Off && PodPowered) podPanel.Power.RemoteSetState(0);
+            if (podControl.NativeProgram && pod.jammerReady)
+                podPanel.Program.RemoteSetState(podPanel.Program.currentState);
             nextEvalTime = Time.time;
             podMessage = null;
             RefreshPodPage();
         }
 
-        private void TogglePodPower()
-        {
-            if (pod == null) return;
-            if (podControl.Mode == ViperPodMode.Off) { PodNotice("SELECT POD MAN"); return; }
-            podPanel.Power.RemoteSetState(PodPowered ? 0 : 1);
-        }
-
         private void TogglePodConsent()
         {
-            if (!PodPowered || !podWarm) { PodNotice(PodPowered ? "WAIT FOR STARTUP" : "POD POWER OFF"); return; }
+            if (!PodPowered || !podControl.Warm) { PodNotice(PodPowered ? "WAIT FOR STARTUP" : "USE JAMMER SWITCH"); return; }
             podMessage = null;
             podPanel.ToggleConsent();
             if (!podPanel.Consent()) StopPod(false);
@@ -162,7 +148,7 @@ namespace F16RealismMod
 
         private void CyclePodProgram()
         {
-            if (pod == null || podControl.Mode == ViperPodMode.Off) return;
+            if (pod == null) return;
             int current = podPanel.Program.currentState;
             podPanel.Program.RemoteSetState(podControl.NativeProgram ? (current + 2) % 3 : current);
         }
@@ -171,8 +157,7 @@ namespace F16RealismMod
         {
             if (!PodPowered) return;
             podMessage = null;
-            if (!podWarm) podPanel.Power.RemoteSetState(0);
-            else if (podPanel.Consent()) podPanel.ToggleConsent();
+            if (podControl.ShouldRevokeConsent(podPanel.Consent(), true)) podPanel.ToggleConsent();
             StopPod(false);
             nextEvalTime = Time.time;
             RefreshPodPage();
@@ -191,7 +176,7 @@ namespace F16RealismMod
         private bool ManualPodAvailable()
         {
             if (podControl.Mode != ViperPodMode.Manual) { PodNotice("SELECT POD MAN"); return false; }
-            if (!PodPowered || !podWarm || SelectedPodTx == null) { PodNotice(PodPowered ? "WAIT FOR STARTUP" : "POD POWER OFF"); return false; }
+            if (!PodPowered || !podControl.Warm || SelectedPodTx == null) { PodNotice(PodPowered ? "WAIT FOR STARTUP" : "USE JAMMER SWITCH"); return false; }
             return true;
         }
 
@@ -329,8 +314,7 @@ namespace F16RealismMod
             podTx0 = CreateEwLabel(rt, "PodTx1", new Vector2(0, 12), new Vector2(65, 10), font, 2.9f, TextAnchor.MiddleLeft, Color.cyan);
             podTx1 = CreateEwLabel(rt, "PodTx2", new Vector2(0, 0), new Vector2(65, 10), font, 2.9f, TextAnchor.MiddleLeft, Color.cyan);
             podHelp = CreateEwLabel(rt, "PodHelp", new Vector2(0, -22), new Vector2(63, 27), font, 2.8f, TextAnchor.MiddleCenter, new Color(1f, .80f, .28f));
-            controlBtn = MakeEwBtn(page, MFD.MFDButtons.L1, "MAN", "Cycle ALQ-184 MAN / AUTO / OFF", CyclePodControl);
-            powerBtn = MakeEwBtn(page, MFD.MFDButtons.L2, "PWR", "Pod Power Switch", TogglePodPower);
+            controlBtn = MakeEwBtn(page, MFD.MFDButtons.L1, "MAN", "Toggle ALQ-184 MAN / AUTO", CyclePodControl);
             consentBtn = MakeEwBtn(page, MFD.MFDButtons.L3, "XMIT", "Pod Transmit Consent", TogglePodConsent);
             programBtn = MakeEwBtn(page, MFD.MFDButtons.L4, "PGM", "Return to Panel / Cycle Program", CyclePodProgram);
             MakeEwBtn(page, MFD.MFDButtons.L5, "BACK", "Return to Viper Shield", ClosePodPage);
@@ -405,20 +389,19 @@ namespace F16RealismMod
             if (registeredPodPage == null || registeredPodPage.Page == null || !registeredPodPage.Page.isOpen) return;
             if (pod == null) { ClosePodPage(); return; }
             bool powered = PodPowered;
-            bool armed = powered && podWarm && podPanel.Consent();
+            bool armed = powered && podControl.Warm && podPanel.Consent();
             var tx = SelectedPodTx;
             SetLabel(controlBtn, podControl.Label);
-            SetLabel(powerBtn, powered ? "PWR*" : "PWR-");
             SetLabel(consentBtn, armed ? "XMIT*" : "XMIT-");
             SetLabel(programBtn, "PGM" + (3 - podPanel.Program.currentState));
-            UpdateManualButtons(podControl.ManualControls(powered, podWarm), tx);
+            UpdateManualButtons(podControl.ManualControls(powered), tx);
             string owner = podControl.NativeProgram ? "PGM " + ViperPodControl.ProgramLabel(podPanel.Program.currentState) :
-                podControl.Direct ? "DIRECT" : podControl.Mode == ViperPodMode.Auto ? "VIPER SHIELD" : "INHIBITED";
+                podControl.Direct ? "DIRECT" : "VIPER SHIELD";
             podStatus.text = "POD " + podControl.Label + "   /   " + PodStatusLabel() + "\n" + owner;
             podTx0.text = (podTx == 0 ? "> " : "  ") + FormatTransmitterLine(pod, 0);
             podTx1.text = (podTx == 1 ? "> " : "  ") + FormatTransmitterLine(pod, 1);
             podHelp.text = podMessage != null && Time.time < podMessageUntil ? podMessage :
-                podControl.Mode == ViperPodMode.Off ? "L1 MAN TO ENABLE POD" : !powered ? "L2 POWER ON" : !podWarm ? "WAIT FOR POD STARTUP" :
+                !powered ? "USE JAMMER SWITCH" : !podControl.Warm ? "WAIT FOR POD STARTUP" :
                 !armed ? "L3 XMIT TO ARM" : podControl.Mode == ViperPodMode.Auto ?
                     (PodCoordinated ? "COORDINATED WITH EW\nMID / HIGH BAND" : "CHECK EW MODE AND XMIT") :
                 podControl.Direct ? (startBtn != null ? "R4 START / STOP" : "B1-B4 ASSIGN TARGET") + "\nL4 RETURN TO PROGRAM" :
@@ -429,7 +412,7 @@ namespace F16RealismMod
         {
             if (podPanel != null)
             {
-                if (podPanel.Power != null) podPanel.Power.OnSetState.RemoveListener(OnPodPower);
+                podPanel.PowerChanged.RemoveListener(OnPodPower);
                 if (podPanel.Program != null) podPanel.Program.OnSetState.RemoveListener(OnPodProgram);
                 if (!podControl.NativeProgram)
                 {

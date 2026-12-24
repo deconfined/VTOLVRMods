@@ -22,7 +22,7 @@ All F-16C 3D models, cockpit, textures, audio, flight systems, and base aircraft
 | **Fused HSD / TSD** | `MFDHome -> T2 (TSD)` | Block 70 correlated HSD across `MFD1`, `MFD2`, and `Tall_MFD` |
 | **CPD Mini-SMS Strip** | `Tall_MFD` lower pane (`ADI` bezel button toggles backup ADI/HSI) | Live Block 70 stores planform, outboard wingtip rails (`1`/`9`), chin/centerline pods, `RDY`/`SAFE`, gun & `CFT`/`CAT I/III` |
 | **Viper Shield EW** | `MFDHome -> T3 (EW)` | Internal AN/ALQ-254(V)1 mode (`DRFM / A-SAM / A-AIR / MAN / STBY`), XMIT consent, TX1/TX2 |
-| **ALQ-184 pod (HP 6)** | `EW -> L5 (POD)` | Power, XMIT, native programs and direct transmitter controls. `MAN` is independent; `AUTO` hands off contacts between the pod and Viper Shield according to band and field of view; `OFF` inhibits the pod. |
+| **ALQ-184 pod (HP 6)** | `EW -> L5 (POD)` | Use the cockpit `JAMMER` switch for power. `MAN` is independent; `AUTO` coordinates with Viper Shield. `XMIT` and `STOP` control transmission without changing power. |
 | **Auto-GCAS / ACAS** | `OPT -> L5` | Cycle `AGCAS: NORM / LOW / OFF` (also governs Auto-ACAS & deep-stall recovery) |
 | **Block 70 / 72 Engine** | `OPT -> R5` | Switch `B70 GE` (`F110-GE-129`) / `B72 PW` (`F100-PW-229 EEP`) |
 | **450-gal CFTs** | Rearming Bay `E12 (CFT)` | Mount/unmount dorsal 450-gal Conformal Fuel Tanks (`+1,703 L`, `+270 kg` dry, live weight & TWR) |
